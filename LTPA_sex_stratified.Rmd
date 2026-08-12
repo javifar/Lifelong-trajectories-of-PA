@@ -1,0 +1,1103 @@
+---
+title: "A4 PADRIS - Medidas Repetidas"
+author: "Alvaro Hernaez & Javier Hernando"
+date: "`r Sys.Date()`"
+output: html_document
+editor_options:
+  chunk_output_type: console
+---
+
+
+# 1. Load libraries
+
+```{r}
+
+library(haven)
+library(broom)
+library(tidyverse)
+library(nlme)
+library(writexl)
+library(ggthemes)
+#library(compareGroups)
+library(here)
+library(readr)
+library(tidyr)
+library(splines)
+library(lmtest)
+library(openxlsx)
+library(missForest)
+library(lubridate)
+library(DescTools)
+library(dbscan)
+library(ggforce)
+library(JMbayes2)
+library(JMbayes)
+library(JM)
+library(conflicted)
+library(WeightIt)
+library(cobalt)
+library(keras)
+library(survminer)
+library(ggpubr)
+library(WeightIt)
+library(cobalt)
+library(contsurvplot)
+library(slider)
+conflicted::conflicts_prefer(survival::coxph) #local - Javi
+```
+
+#1.1 Standardization functions
+
+```{r}
+
+source("C:/Users/javie/Documents/Estadística/Estadística aplicada con R/Scripts/Rutinas R Álvaro/subset2.r")
+source("C:/Users/javie/Documents/Estadística/Estadística aplicada con R/Scripts/Rutinas R Álvaro/merge2.r", encoding = "latin1")
+
+#source("G:/Otros ordenadores/PC1/Estadística & Bioinf/Estadística aplicada con R/Scripts/Rutinas R Álvaro/subset2.r")
+#source("G:/Otros ordenadores/PC1/Estadística & Bioinf/Estadística aplicada con R/Scripts/Rutinas R Álvaro/merge2.r", encoding = "latin1")
+
+#source("/scratch/lab_jmarrugat/shared_data/08_miRNA/merge2.r", encoding = "latin1")
+#source("/scratch/lab_jmarrugat/shared_data/08_miRNA/subset2.r")
+
+guapa<-function(x)
+{
+  redondeo<-ifelse(abs(x)<0.00001,signif(x,1),
+                   ifelse(abs(x)<0.0001,signif(x,1),
+                          ifelse(abs(x)<0.001,signif(x,1),
+                                 ifelse(abs(x)<0.1,sprintf("%.3f",round(x,3)),
+                                        ifelse(abs(x)<1,sprintf("%.2f",round(x,2)),
+                                               ifelse(abs(x)<10,sprintf("%.2f",round(x,2)),
+                                                      ifelse(abs(x)<100,sprintf("%.1f",round(x,1)),
+                                                             ifelse(abs(x)>=100,round(x,0),round(x,0)))))))))
+  return(redondeo)
+}
+
+ic_guapa<-function(x,y,z)
+{
+  ic<-paste(x," [",y,"; ",z,"]",sep="")
+  return(ic)
+}
+
+ic_guapa2<-function(x,y,z)
+{
+  ic<-paste(x," (",y," to ",z,")",sep="")
+  return(ic)
+}
+
+pval_guapa<-function(x)
+{
+  pval<-ifelse(x<0.00001,"<0.00001",
+               ifelse(x<0.001,"<0.001",
+                      ifelse(abs(x)<0.01,sprintf("%.3f",round(x,3)),
+                             ifelse(abs(x)<0.1,sprintf("%.3f",round(x,3)),
+                                    ifelse(abs(x)<1,sprintf("%.3f",round(x,3)),guapa(x))))))
+  return(pval)
+}
+
+pval_guapa2<-function(x)
+{
+  pval<-ifelse(x<0.00001," < 0.00001",
+               ifelse(x<0.001," < 0.001",
+                      ifelse(abs(x)<0.01,paste(" = ",sprintf("%.3f",round(x,3)),sep=""),
+                             ifelse(abs(x)<0.1,paste(" = ",sprintf("%.3f",round(x,3)),sep=""),
+                                    ifelse(abs(x)<1,paste(" = ",sprintf("%.3f",round(x,3)),sep=""),guapa(x))))))
+  return(pval)
+}
+
+mean_ic_guapa <- function(x, na.rm=FALSE)
+{
+  if (na.rm) x <- na.omit(x)
+  se<-sqrt(var(x)/length(x))
+  z<-qnorm(1-0.05/2)
+  media<-mean(x)
+  ic95a<-guapa(media-(z*se))
+  ic95b<-guapa(media+(z*se))
+  media<-guapa(media)
+  ic_ok<-ic_guapa(media,ic95a,ic95b)
+  return(ic_ok)
+}
+
+mean_sd_guapa <- function(x)
+{
+  media<-guapa(mean(x, na.rm=TRUE))
+  sd<-guapa(sd(x, na.rm=TRUE))
+  end<-paste(media," (",sd,")",sep="")
+  return(end)
+}
+
+beta_se_ic_guapa <- function(x, y)
+{
+  z<-qnorm(1-0.05/2)
+  ic95a<-guapa(x-(z*y))
+  ic95b<-guapa(x+(z*y))
+  media<-guapa(x)
+  ic_ok<-ic_guapa(media,ic95a,ic95b)
+  return(ic_ok)
+}
+
+beta_se_ic_guapa2 <- function(x, y)
+{
+  z<-qnorm(1-0.05/2)
+  ic95a<-guapa(x-(z*y))
+  ic95b<-guapa(x+(z*y))
+  media<-guapa(x)
+  ic_ok<-ic_guapa2(media,ic95a,ic95b)
+  return(ic_ok)
+}
+
+risk_se_ic_guapa <- function(x,y)
+{
+  z<-qnorm(1-0.05/2)
+  hr<-guapa(exp(x))
+  ic95a<-guapa(exp(x-(z*y)))
+  ic95b<-guapa(exp(x+(z*y)))
+  ic_ok<-ic_guapa(hr,ic95a,ic95b)
+  return(ic_ok)
+}
+
+risk_se_ic_guapa2 <- function(x,y)
+{
+  z<-qnorm(1-0.05/2)
+  hr<-guapa(exp(x))
+  ic95a<-guapa(exp(x-(z*y)))
+  ic95b<-guapa(exp(x+(z*y)))
+  ic_ok<-ic_guapa2(hr,ic95a,ic95b)
+  return(ic_ok)
+}
+
+risk_se_ic_guapa3 <- function(x,y)
+{
+  z<-qnorm(1-0.05/2)
+  hr<-round(exp(x),3)
+  ic95a<-round(exp(x-(z*y)),3)
+  ic95b<-round(exp(x+(z*y)),3)
+  ic_ok<-ic_guapa2(hr,ic95a,ic95b)
+  return(ic_ok)
+}
+
+header.true <- function(df)
+{
+  names(df) <- as.character(unlist(df[1,]))
+  df[-1,]
+}
+
+z<-qnorm(1-0.05/2)
+
+closest<-function(xv,sv){
+  xv[which(abs(xv-sv)==min(abs(xv-sv)))] }
+
+conflict_prefer("group_by", "dplyr")
+conflict_prefer("mutate", "dplyr")
+conflict_prefer("filter", "dplyr")
+conflict_prefer("select", "dplyr")
+conflict_prefer("lag", "dplyr")
+```
+
+
+# 2. Data Import and Preparation
+Load raw datasets, clean variable names and define the export structure.
+
+```{r}
+# Cargamos la base ya preparada y dejamos nombres simples para PA, IMC y tratamiento.
+# dat <- readRDS("G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PA_database_mvpa.rds")
+dat <- readRDS("C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Data/PA_database_mvpa.rds")
+
+dat <- dat %>%
+  dplyr::rename(
+    pas     = any_of("PAS"),
+    pad     = any_of("PAD"),
+    hta_tto = any_of("HTA_TTO"),
+    ses     = any_of("median_cat")
+  ) %>%
+  dplyr::mutate(
+    codigo_unique = gsub("-", "_", codigo_unique),
+    data = as.Date(data),
+    # Mantenemos la codificacion de sexo pedida en el script estratificado:
+    # 1 = hombres, 2 = mujeres.
+    sexo = as.character(sexo),
+    cohorte = dplyr::case_when(
+      as.character(cohorte) %in% c("01_REGICOR", "02_ACRISC", "REGICOR", "ACRISC", "1") ~ "1",
+      as.character(cohorte) %in% c("19_ARTPER", "ARTPER", "2") ~ "2",
+      as.character(cohorte) %in% c("ILERVAS", "3") ~ "3",
+      TRUE ~ as.character(cohorte)
+    ),
+    cohorte = factor(cohorte, levels = c("1", "2", "3"))
+  )
+
+# Rutas base alineadas con el informe de ambos sexos. #local - Javi
+# pa_root_results <- "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados"
+pa_root_results <- "C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Resultados"
+pa_ltpa_dir     <- file.path(pa_root_results, "PA", "Self-reported LTPA")
+pa_spline_dir   <- file.path(pa_ltpa_dir, "Spline", "Sex analyses")
+pa_survival_dir <- file.path(pa_ltpa_dir, "Survival", "Sex analyses")
+```
+
+
+# 3. Stratified Analysis Setup
+Define common grids, labels and helper functions used in the sex-specific models.
+
+```{r}
+# Cuadriculas comunes para las predicciones y las comparaciones del forest plot.
+analysis_grid <- seq(30, 90, by = 1)
+tab_grid <- seq(30, 90, by = 10)
+group_levels <- c("Q1", "Q2", "Q3", "Q4")
+group_colors <- c("Q1" = "#969696", "Q2" = "#377eb8", "Q3" = "#4daf4a", "Q4" = "#e41a1c")
+
+# Especificacion explicita del sexo para unificar hombres y mujeres en un unico script.
+sex_specs <- tibble::tribble(
+  ~sex_code, ~sex_label, ~sex_folder, ~sex_prefix,
+  "1",       "Men",      "Male",      "male",
+  "2",       "Women",    "Female",    "female"
+)
+
+# Desenlaces analizados en el mismo esquema que el script combinado.
+outcome_specs <- tibble::tribble(
+  ~var,  ~short, ~threshold, ~spline_label,                                                ~forest_label,
+  "pas", "PAS",  140,        "Systolic blood pressure, mmHg\n(predicted values, 95% CI)",  "Inter-group diff., PAS (mmHg)",
+  "pad", "PAD",   90,        "Diastolic blood pressure, mmHg\n(predicted values, 95% CI)", "Inter-group diff., PAD (mmHg)"
+)
+
+# Funciones cortas para no repetir calculos en cada sexo y desenlace.
+safe_lr_p <- function(model_a, model_b) {
+  pval_guapa(tryCatch(lmtest::lrtest(model_a, model_b)[2, 5], error = function(e) NA_real_))
+}
+
+safe_ci <- function(model, idx) {
+  tryCatch(stats::confint(model)[idx, ], error = function(e) c(NA_real_, NA_real_))
+}
+
+simple_se <- function(x) {
+  sqrt(stats::var(x, na.rm = TRUE) / sum(!is.na(x)))
+}
+
+first_non_na <- function(x) {
+  if (all(is.na(x))) {
+    return(NA)
+  }
+  dplyr::first(stats::na.omit(x))
+}
+
+summarise_prediction_curve <- function(df_group, ages) {
+  curve_df <- data.frame(
+    seg = ages,
+    fit = NA_real_,
+    se  = NA_real_,
+    lo  = NA_real_,
+    hi  = NA_real_
+  )
+
+  for (k in seq_along(ages)) {
+    age_value <- ages[k]
+    xx <- df_group %>% dplyr::filter(seg == age_value)
+
+    if (nrow(xx) > 0) {
+      meanx <- mean(xx$fit, na.rm = TRUE)
+      stdex <- simple_se(xx$fit)
+
+      curve_df$fit[k] <- meanx
+      curve_df$se[k]  <- stdex
+      curve_df$lo[k]  <- meanx - z * stdex
+      curve_df$hi[k]  <- meanx + z * stdex
+    }
+  }
+
+  curve_df
+}
+
+# Anadimos columnas de trazabilidad a los Excel para que cada tabla sea autoexplicativa.
+tag_export_table <- function(df, sex_spec, outcome_short) {
+  df %>%
+    dplyr::mutate(
+      sex_code = sex_spec$sex_code,
+      sex_label = sex_spec$sex_label,
+      outcome = outcome_short,
+      analysis = "sex_stratified",
+      .before = 1
+    )
+}
+```
+
+
+# 4. Longitudinal Models Stratified by Sex
+##4.1 Linear mixed models, within-subject changes, interaction terms.
+
+```{r}
+stratified_results <- list()
+
+# Preparamos los cuartiles de LTPA por cohorte igual que en el analisis conjunto. #local - Javi
+dat_model <- dat %>%
+  dplyr::mutate(
+    act_fis = as.numeric(act_fis),
+    sexo = as.character(sexo),
+    fumador = as.factor(fumador),
+    diabetes = as.factor(diabetes),
+    hipercol = as.factor(hipercol),
+    hta_tto = as.factor(hta_tto),
+    cohorte = as.factor(cohorte),
+    ano_nac = as.numeric(ano_nac),
+    ses = as.numeric(ses),
+    pas = as.numeric(pas),
+    pad = as.numeric(pad)
+  ) %>%
+  dplyr::filter(!is.na(act_fis), !is.na(cohorte)) %>%
+  dplyr::group_by(cohorte) %>%
+  dplyr::mutate(
+    af_cat = dplyr::ntile(act_fis, 4),
+    af_cat = factor(af_cat, levels = 1:4, labels = group_levels)
+  ) %>%
+  dplyr::ungroup()
+
+# Mismas especificaciones longitudinales que en PA_both genders, sin ajustar por sexo
+# porque cada modelo se estima ya dentro de hombres o mujeres. #local - Javi
+mod_lin_formula_sex <- variable ~ seg * group + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses
+mod_par_formula_sex <- variable ~ splines::bs(seg, df = 4) + group + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses
+mod_gam_formula_sex <- variable ~ splines::bs(seg, df = 4) * group + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses
+
+if (!nrow(dat_model)) {
+  warning("PA_database_mvpa.rds has 0 rows; stratified models were not estimated.")
+} else {
+  for (sex_row in seq_len(nrow(sex_specs))) {
+    sex_spec <- sex_specs[sex_row, ]
+
+    dat_sex <- dat_model %>%
+      dplyr::filter(sexo == sex_spec$sex_code)
+
+    if (!nrow(dat_sex)) {
+      next
+    }
+
+    for (outcome_row in seq_len(nrow(outcome_specs))) {
+      spec <- outcome_specs[outcome_row, ]
+
+      # Base longitudinal equivalente a PAS/PAD del informe conjunto. #local - Javi
+      xxx <- dat_sex %>%
+        dplyr::filter(!is.na(.data[[spec$var]]), !is.na(age), !is.na(af_cat)) %>%
+        dplyr::transmute(
+          id = codigo_unique,
+          variable = as.numeric(.data[[spec$var]]),
+          fecha = as.Date(data),
+          group = factor(af_cat, levels = group_levels),
+          seg = as.numeric(age),
+          fumador = as.factor(fumador),
+          diabetes = as.factor(diabetes),
+          hipercol = as.factor(hipercol),
+          hta_tto = as.factor(hta_tto),
+          cohort = as.factor(cohorte),
+          ano_nac = as.numeric(ano_nac),
+          ses = as.numeric(ses)
+        ) %>%
+        dplyr::arrange(id, fecha, seg) %>%
+        dplyr::mutate(id2 = as.factor(id)) %>%
+        dplyr::group_by(id2) %>%
+        dplyr::mutate(visit_no = dplyr::row_number()) %>%
+        dplyr::filter(dplyr::n() >= 2) %>%
+        dplyr::ungroup() %>%
+        droplevels()
+
+      if (!nrow(xxx)) {
+        next
+      }
+
+      # Modelo lineal con interaccion edad x grupo.
+      mod_lin <- nlme::lme(
+        mod_lin_formula_sex,
+        random = ~1 | id2,
+        correlation = nlme::corCAR1(form = ~1 | id2),
+        control = nlme::lmeControl(opt = "nlminb", returnObject = TRUE, msMaxIter = 100),
+        data = xxx,
+        method = "REML",
+        na.action = na.exclude
+      )
+
+      # Modelo no lineal sin interaccion con el grupo.
+      mod_par <- nlme::lme(
+        mod_par_formula_sex,
+        random = ~1 | id2,
+        correlation = nlme::corCAR1(form = ~seg | id2),
+        control = nlme::lmeControl(opt = "nlminb", returnObject = TRUE, msMaxIter = 100),
+        data = xxx,
+        method = "REML",
+        na.action = na.exclude
+      )
+
+      # Modelo spline con interaccion tiempo x grupo.
+      mod_gam <- nlme::lme(
+        mod_gam_formula_sex,
+        random = ~1 | id2,
+        correlation = nlme::corCAR1(form = ~seg | id2),
+        control = nlme::lmeControl(opt = "nlminb", returnObject = TRUE, msMaxIter = 100),
+        data = xxx,
+        method = "REML",
+        na.action = na.exclude
+      )
+
+      # Extraemos p-values de grupo y comparaciones LR tal como en el esquema original.
+      ttab <- as.data.frame(summary(mod_gam)$tTable) %>% tibble::rownames_to_column(var = "Parameter")
+      pvalues <- ttab %>%
+        dplyr::select(Parameter, `p-value`) %>%
+        dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+        dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
+        dplyr::select(Parameter, p_values)
+
+      pvalues_gam <- rbind(
+        pvalues,
+        data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam)", p_values = safe_lr_p(mod_par, mod_gam)),
+        data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam)", p_values = safe_lr_p(mod_lin, mod_gam))
+      )
+
+      # Generamos una fila por participante para obtener las curvas medias por cuartil.
+      pred_covars <- xxx %>%
+        dplyr::group_by(id2) %>%
+        dplyr::summarise(
+          group_ok = first_non_na(group),
+          fumador = first_non_na(fumador),
+          diabetes = first_non_na(diabetes),
+          hipercol = first_non_na(hipercol),
+          hta_tto = first_non_na(hta_tto),
+          cohort = first_non_na(cohort),
+          ano_nac = first_non_na(ano_nac),
+          ses = first_non_na(ses),
+          .groups = "drop"
+        )
+
+      gam_predict <- expand.grid(
+        group = factor(group_levels, levels = group_levels),
+        seg = analysis_grid,
+        id2 = unique(as.character(xxx$id2)),
+        stringsAsFactors = FALSE
+      )
+
+      pred_covars$id2 <- as.character(pred_covars$id2)
+      gam_predict <- dplyr::left_join(gam_predict, pred_covars, by = "id2")
+      gam_predict$group_ok <- factor(gam_predict$group_ok, levels = group_levels)
+      gam_predict$group <- factor(gam_predict$group, levels = group_levels)
+      gam_predict$fumador <- factor(gam_predict$fumador)
+      gam_predict$diabetes <- factor(gam_predict$diabetes)
+      gam_predict$hipercol <- factor(gam_predict$hipercol)
+      gam_predict$hta_tto <- factor(gam_predict$hta_tto)
+      gam_predict$cohort <- factor(gam_predict$cohort)
+      gam_predict$ano_nac <- as.numeric(gam_predict$ano_nac)
+      gam_predict$ses <- as.numeric(gam_predict$ses)
+
+      gam_predict <- gam_predict %>%
+        dplyr::mutate(fit = predict(mod_gam, gam_predict, level = 0, type = "response")) %>%
+        dplyr::filter(group == group_ok)
+
+      # Resumimos una curva media por cuartil para graficar y exportar parametros.
+      curve_q1 <- summarise_prediction_curve(gam_predict %>% dplyr::filter(group == "Q1"), analysis_grid)
+      curve_q2 <- summarise_prediction_curve(gam_predict %>% dplyr::filter(group == "Q2"), analysis_grid)
+      curve_q3 <- summarise_prediction_curve(gam_predict %>% dplyr::filter(group == "Q3"), analysis_grid)
+      curve_q4 <- summarise_prediction_curve(gam_predict %>% dplyr::filter(group == "Q4"), analysis_grid)
+
+      curve_list <- list(
+        Q1 = curve_q1,
+        Q2 = curve_q2,
+        Q3 = curve_q3,
+        Q4 = curve_q4
+      )
+
+      curve_q1_plot <- curve_q1 %>% dplyr::rename(group0_fit = fit, group0_lo = lo, group0_hi = hi)
+      curve_q2_plot <- curve_q2 %>% dplyr::rename(group1_fit = fit, group1_lo = lo, group1_hi = hi)
+      curve_q3_plot <- curve_q3 %>% dplyr::rename(group2_fit = fit, group2_lo = lo, group2_hi = hi)
+      curve_q4_plot <- curve_q4 %>% dplyr::rename(group3_fit = fit, group3_lo = lo, group3_hi = hi)
+
+      plot_data <- dplyr::left_join(curve_q1_plot, curve_q2_plot, by = "seg")
+      plot_data <- dplyr::left_join(plot_data, curve_q3_plot, by = "seg")
+      plot_data <- dplyr::left_join(plot_data, curve_q4_plot, by = "seg")
+
+      # Parametros de las curvas alineados con el informe de ambos sexos. #local - Javi
+      params_splines <- data.frame(
+        grupo = integer(),
+        fit_30 = numeric(),
+        fit_60 = numeric(),
+        pendiente_30_60 = numeric(),
+        pendiente_30_60_lo = numeric(),
+        pendiente_30_60_hi = numeric(),
+        fit_70 = numeric(),
+        fit_90 = numeric(),
+        pendiente_70_90 = numeric(),
+        pendiente_70_90_lo = numeric(),
+        pendiente_70_90_hi = numeric(),
+        turning_point = numeric()
+      )
+
+      for (group_index in seq_along(group_levels)) {
+        group_name <- group_levels[group_index]
+        df_group <- curve_list[[group_name]]
+
+        fit_30 <- df_group$fit[df_group$seg == 30]
+        fit_60 <- df_group$fit[df_group$seg == 60]
+        fit_70 <- df_group$fit[df_group$seg == 70]
+        fit_90 <- df_group$fit[df_group$seg == 90]
+        se_30 <- df_group$se[df_group$seg == 30]
+        se_60 <- df_group$se[df_group$seg == 60]
+        se_70 <- df_group$se[df_group$seg == 70]
+        se_90 <- df_group$se[df_group$seg == 90]
+        pendiente_30_60 <- (fit_60 - fit_30) / 30
+        pendiente_70_90 <- (fit_90 - fit_70) / 20
+        se_pendiente_30_60 <- sqrt(se_30^2 + se_60^2) / 30
+        se_pendiente_70_90 <- sqrt(se_70^2 + se_90^2) / 20
+
+        slope <- rep(NA_real_, nrow(df_group))
+        for (j in 2:(nrow(df_group) - 1)) {
+          slope[j] <- (df_group$fit[j + 1] - df_group$fit[j - 1]) / (df_group$seg[j + 1] - df_group$seg[j - 1])
+        }
+
+        turning_index <- which(diff(sign(slope)) == -2)[1]
+        turning_point <- if (!is.na(turning_index)) df_group$seg[turning_index] else NA_real_
+
+        params_splines <- rbind(
+          params_splines,
+          data.frame(
+              grupo = group_index - 1,
+              fit_30 = fit_30,
+              fit_60 = fit_60,
+              pendiente_30_60 = pendiente_30_60,
+              pendiente_30_60_lo = pendiente_30_60 - z * se_pendiente_30_60,
+              pendiente_30_60_hi = pendiente_30_60 + z * se_pendiente_30_60,
+              fit_70 = fit_70,
+              fit_90 = fit_90,
+              pendiente_70_90 = pendiente_70_90,
+              pendiente_70_90_lo = pendiente_70_90 - z * se_pendiente_70_90,
+              pendiente_70_90_hi = pendiente_70_90 + z * se_pendiente_70_90,
+              turning_point = turning_point
+            )
+        )
+      }
+
+      # Preparamos los valores predichos a edades fijas para el forest plot.
+      gam_predictx <- tidyr::pivot_wider(
+        gam_predict %>%
+          dplyr::filter(seg %in% tab_grid) %>%
+          dplyr::select(id2, seg, fit, group),
+        names_from = seg,
+        values_from = fit,
+        names_prefix = "fit_"
+      ) %>%
+        dplyr::rename(id = id2)
+
+      model_list <- list()
+      for (age_value in tab_grid) {
+        fit_name <- paste0("fit_", age_value)
+        model_list[[as.character(age_value)]] <- lm(as.formula(paste(fit_name, "~ group")), data = gam_predictx)
+      }
+
+      tab_gall <- matrix(NA, nrow = 3, ncol = 21)
+      rownames(tab_gall) <- c("Q2 vs. Q1", "Q3 vs. Q1", "Q4 vs. Q1")
+      col_labels <- unlist(lapply(seq(30, 90, 10), function(tp) c(paste0("beta", tp), paste0("lo", tp), paste0("hi", tp))))
+      colnames(tab_gall) <- col_labels
+
+      for (j in seq_along(tab_grid)) {
+        model <- model_list[[as.character(tab_grid[j])]]
+        for (idx in 2:4) {
+          ci <- safe_ci(model, idx)
+          tab_gall[idx - 1, (j - 1) * 3 + 1] <- coef(model)[idx]
+          tab_gall[idx - 1, (j - 1) * 3 + 2] <- ci[1]
+          tab_gall[idx - 1, (j - 1) * 3 + 3] <- ci[2]
+        }
+      }
+
+      result_key <- paste(sex_spec$sex_prefix, spec$short, sep = "__")
+
+      stratified_results[[result_key]] <- list(
+        sex_spec = sex_spec,
+        spec = spec,
+        xxx = xxx,
+        mod_lin = mod_lin,
+        mod_par = mod_par,
+        mod_gam = mod_gam,
+        pvalues_gam = pvalues_gam,
+        plot_data = plot_data,
+        tab_gall = tab_gall,
+        params_splines = params_splines,
+        mod_gam_summary = broom.mixed::tidy(mod_gam)
+      )
+    }
+  }
+}
+```
+
+##4.2 Cox curves
+
+```{r}
+survival_results <- list()
+
+for (nm in names(stratified_results)) {
+  result_obj <- stratified_results[[nm]]
+  spec <- result_obj$spec
+
+  # Preparamos la base de supervivencia con el mismo desenlace clinico que en el script combinado.
+  xxx_surv <- result_obj$xxx %>%
+    dplyr::group_by(id) %>%
+    dplyr::arrange(fecha) %>%
+    dplyr::mutate(
+      visit_no = dplyr::row_number(),
+      baseline = dplyr::first(fecha),
+      time_days = as.numeric(fecha - baseline),
+      time_years = time_days / 365.25
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(event = as.integer(variable >= spec$threshold))
+
+  # Excluimos prevalentes al inicio para modelar incidencia.
+  ids_excluir <- xxx_surv %>%
+    dplyr::filter(time_days == 0, variable >= spec$threshold) %>%
+    dplyr::distinct(id2) %>%
+    dplyr::pull(id2)
+
+  xxx_surv <- xxx_surv %>%
+    dplyr::filter(!id2 %in% ids_excluir) %>%
+    dplyr::group_by(id2) %>%
+    dplyr::filter(time_days <= if (any(event == 1)) min(time_days[event == 1]) else Inf) %>%
+    dplyr::ungroup()
+
+  # Conservamos solo participantes con seguimiento real, como en los scripts estratificados originales.
+  no_followup <- xxx_surv %>%
+    dplyr::group_by(id2) %>%
+    dplyr::summarise(n_visits = dplyr::n(), .groups = "drop") %>%
+    dplyr::filter(n_visits < 2)
+
+  xxx_surv <- xxx_surv %>%
+    dplyr::filter(!id2 %in% no_followup$id2)
+
+  # Reducimos a una fila por sujeto para el Cox con edad como time-scale.
+  xxx_surv <- xxx_surv %>%
+    dplyr::group_by(id2) %>%
+    dplyr::summarise(
+      time_days_cox = max(time_days),
+      event = event[which.max(time_days)],
+      time_years_cox = max(time_years),
+      group = dplyr::first(group),
+      age = dplyr::first(seg),
+      fumador = dplyr::first(fumador),
+      diabetes = dplyr::first(diabetes),
+      hipercol = dplyr::first(hipercol),
+      hta_tto = dplyr::first(hta_tto),
+      cohort = dplyr::first(cohort),
+      ano_nac = dplyr::first(ano_nac),
+      ses = dplyr::first(ses),
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(
+      age_entry = age,
+      age_exit = age + time_years_cox
+    ) %>%
+    dplyr::filter(age_exit >= 30, age_entry <= 90) %>%
+    dplyr::mutate(
+      age_entry = pmax(age_entry, 30),
+      age_exit = pmin(age_exit, 90)
+    ) %>%
+    dplyr::filter(stats::complete.cases(group, fumador, diabetes, hipercol, hta_tto, cohort, ano_nac, ses, age_entry, age_exit, event))
+
+  if (!nrow(xxx_surv) || length(unique(xxx_surv$event)) < 2) {
+    survival_results[[nm]] <- list(data = xxx_surv, cox_age = NULL, km_fit = NULL)
+    next
+  }
+
+  # El peso IPW se estima sin sexo porque el analisis ya esta estratificado.
+  ps_formula <- group ~ fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses
+  wt <- weightit(ps_formula, data = xxx_surv, method = "ps", estimand = "ATE", stabilize = TRUE)
+  xxx_surv$ipw <- wt$weights
+
+  cox_age <- coxph(
+    Surv(age_entry, age_exit, event) ~ group + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses,
+    data = xxx_surv,
+    id = id2,
+    weights = ipw,
+    robust = TRUE,
+    model = TRUE, x = TRUE, y = TRUE
+  )
+
+  km_fit <- survfit(
+    Surv(age_entry, age_exit, event) ~ group,
+    data = xxx_surv,
+    weights = ipw
+  )
+
+  survival_results[[nm]] <- list(
+    data = xxx_surv,
+    cox_age = cox_age,
+    km_fit = km_fit
+  )
+}
+```
+
+
+# 5. Results Tables
+##5.1 Trajectories
+
+```{r}
+dir.create(pa_spline_dir, recursive = TRUE, showWarnings = FALSE)
+
+for (nm in names(stratified_results)) {
+  result_obj <- stratified_results[[nm]]
+
+  # Jerarquia: Spline/Sex analyses/{Male|Female}/{PAS|PAD}. #local - Javi
+  out_dir <- file.path(pa_spline_dir, result_obj$sex_spec$sex_folder, result_obj$spec$short)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  tab_export <- as.data.frame(result_obj$tab_gall) %>%
+    tibble::rownames_to_column("comparison") %>%
+    tag_export_table(result_obj$sex_spec, result_obj$spec$short)
+
+  params_export <- tag_export_table(result_obj$params_splines, result_obj$sex_spec, result_obj$spec$short)
+  pvalues_export <- tag_export_table(result_obj$pvalues_gam, result_obj$sex_spec, result_obj$spec$short)
+  mod_gam_export <- tag_export_table(result_obj$mod_gam_summary, result_obj$sex_spec, result_obj$spec$short)
+
+  write.xlsx(tab_export, file = file.path(out_dir, "Beta_uci_lci.xlsx"), rowNames = FALSE)
+  write.xlsx(params_export, file = file.path(out_dir, "params_splines.xlsx"), rowNames = FALSE)
+  write.xlsx(pvalues_export, file = file.path(out_dir, "pvalues_gam.xlsx"), rowNames = FALSE)
+  write.xlsx(mod_gam_export, file = file.path(out_dir, "mod_gam_summary.xlsx"), rowNames = FALSE)
+}
+```
+
+## 5.2 Survival Export results
+
+```{r}
+dir.create(pa_survival_dir, recursive = TRUE, showWarnings = FALSE)
+
+for (nm in names(survival_results)) {
+  surv_obj <- survival_results[[nm]]
+  result_obj <- stratified_results[[nm]]
+
+  if (is.null(surv_obj$cox_age) || is.null(surv_obj$km_fit)) {
+    next
+  }
+
+  # Jerarquia: Survival/Sex analyses/{Male|Female}/{PAS|PAD}. #local - Javi
+  out_dir <- file.path(pa_survival_dir, result_obj$sex_spec$sex_folder, result_obj$spec$short)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+  cox_cohort <- broom::tidy(surv_obj$cox_age, exponentiate = TRUE, conf.int = TRUE) %>%
+    tag_export_table(result_obj$sex_spec, result_obj$spec$short)
+
+  km_table <- as.data.frame(summary(surv_obj$km_fit)$table)
+  names(km_table)[names(km_table) == "X0.95LCL"] <- "0.95LCL"
+  names(km_table)[names(km_table) == "X0.95UCL"] <- "0.95UCL"
+  km_table <- tibble::rownames_to_column(km_table, "strata") %>%
+    dplyr::mutate(group = stringr::str_replace(strata, "^group=", "")) %>%
+    dplyr::select(group, records, n.max, events, median, `0.95LCL`, `0.95UCL`) %>%
+    tag_export_table(result_obj$sex_spec, result_obj$spec$short)
+
+  write.xlsx(cox_cohort, file = file.path(out_dir, "cox_cohort.xlsx"), rowNames = FALSE)
+  write.xlsx(km_table, file = file.path(out_dir, "km_table.xlsx"), rowNames = FALSE)
+}
+```
+
+
+# 6. Visualizations
+##6.1 Splines
+
+```{r}
+spline_plots <- list() #local - Javi
+
+for (nm in names(stratified_results)) {
+  result_obj <- stratified_results[[nm]]
+  out_dir <- file.path(pa_spline_dir, result_obj$sex_spec$sex_folder, result_obj$spec$short)
+  plot_data <- result_obj$plot_data
+
+  figure <- ggplot(data = plot_data, aes(x = seg)) +
+    geom_ribbon(aes(ymin = group0_lo, ymax = group0_hi, fill = "Q1"), alpha = 0.25) +
+    geom_line(aes(y = group0_fit, color = "Q1")) +
+    geom_ribbon(aes(ymin = group1_lo, ymax = group1_hi, fill = "Q2"), alpha = 0.25) +
+    geom_line(aes(y = group1_fit, color = "Q2")) +
+    geom_ribbon(aes(ymin = group2_lo, ymax = group2_hi, fill = "Q3"), alpha = 0.25) +
+    geom_line(aes(y = group2_fit, color = "Q3")) +
+    geom_ribbon(aes(ymin = group3_lo, ymax = group3_hi, fill = "Q4"), alpha = 0.25) +
+    geom_line(aes(y = group3_fit, color = "Q4")) +
+    scale_color_manual(name = "LTPA", values = group_colors, breaks = group_levels) +
+    scale_fill_manual(name = "LTPA", values = group_colors, breaks = group_levels) +
+    theme_bw() +
+    scale_x_continuous(expand = c(0, 0), breaks = seq(30, 90, by = 10)) +
+    labs(x = "Age (years)", y = result_obj$spec$spline_label) +
+    theme(
+      axis.title.x = element_text(vjust = 0.5, size = 18, face = "bold"),
+      axis.title.y = element_text(vjust = 0.5, size = 18, face = "bold"),
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 16, colour = "black"),
+      axis.text.y = element_text(size = 16, colour = "black"),
+      legend.position = "bottom",
+      legend.title = element_text(face = "bold")
+    )
+
+  spline_plots[[nm]] <- figure #local - Javi
+  ggsave(
+    filename = file.path(out_dir, "Splines.png"),
+    plot = figure,
+    width = 9,
+    height = 6,
+    dpi = 1200,
+    units = "in",
+    bg = "transparent"
+  )
+}
+```
+
+##6.2 Forest Plot
+
+```{r}
+forest_plots <- list() #local - Javi
+
+for (nm in names(stratified_results)) {
+  result_obj <- stratified_results[[nm]]
+  out_dir <- file.path(pa_spline_dir, result_obj$sex_spec$sex_folder, result_obj$spec$short)
+  tab_gall <- as.matrix(result_obj$tab_gall)
+
+  df_forest <- data.frame(
+    edad = rep(seq(30, 90, by = 10), each = 3),
+    grupo = rep(rownames(tab_gall), times = 7),
+    beta = round(as.vector(tab_gall[, grep("^beta", colnames(tab_gall))]), 2),
+    lci = round(as.vector(tab_gall[, grep("^lo", colnames(tab_gall))]), 2),
+    uci = round(as.vector(tab_gall[, grep("^hi", colnames(tab_gall))]), 2)
+  ) %>%
+    dplyr::mutate(
+      label = paste0(beta, " (", lci, " to ", uci, ")"),
+      edad = factor(edad, levels = seq(30, 90, by = 10))
+    )
+
+  forest_range <- range(c(df_forest$lci, df_forest$uci), na.rm = TRUE) #local - Javi
+  forest_span <- diff(forest_range)
+  if (!is.finite(forest_span) || forest_span <= 0) {
+    forest_span <- 1
+  }
+  forest_limits <- c(
+    forest_range[1] - 0.03 * forest_span,
+    forest_range[2] + max(1.5, 0.55 * forest_span)
+  )
+
+  p1 <- ggplot(df_forest, aes(x = edad, y = beta, ymin = lci, ymax = uci, color = grupo)) +
+    geom_hline(yintercept = 0, linetype = "dashed") +
+    geom_point(position = position_dodge(width = 0.6), size = 3, shape = 20) +
+    geom_errorbar(position = position_dodge(width = 0.6), width = 0.2) +
+    geom_text(aes(y = uci, label = label), position = position_dodge(width = 0.6), hjust = -0.08, size = 3, show.legend = FALSE) +
+    coord_flip(clip = "off") +
+    scale_color_manual(
+      name = "LTPA",
+      values = c("Q2 vs. Q1" = "#377eb8", "Q3 vs. Q1" = "#4daf4a", "Q4 vs. Q1" = "#e41a1c")
+    ) +
+    labs(x = "Age (years)", y = result_obj$spec$forest_label) +
+    theme_minimal() +
+    theme(
+      axis.text = element_text(size = 12),
+      axis.title.x = element_text(size = 14, face = "bold"),
+      axis.title.y = element_text(size = 14, face = "bold"),
+      legend.title = element_text(face = "bold"),
+      legend.position = "bottom",
+      plot.margin = margin(t = 5.5, r = 20, b = 5.5, l = 5.5)
+    )
+
+  p2 <- p1 + scale_y_continuous(limits = forest_limits)
+
+  forest_plots[[nm]] <- p2 #local - Javi
+  ggsave(
+    filename = file.path(out_dir, "Forest_plot.png"),
+    plot = p2,
+    width = 8,
+    height = 6,
+    dpi = 300,
+    units = "in",
+    bg = "white"
+  )
+}
+```
+
+## 6.3 Kaplan-Meier curves
+
+```{r}
+km_plots <- list() #local - Javi
+
+for (nm in names(survival_results)) {
+  surv_obj <- survival_results[[nm]]
+  result_obj <- stratified_results[[nm]]
+
+  if (is.null(surv_obj$km_fit)) {
+    next
+  }
+
+  out_dir <- file.path(pa_survival_dir, result_obj$sex_spec$sex_folder, result_obj$spec$short)
+
+  km_obj <- ggsurvplot(
+    surv_obj$km_fit,
+    fun = "event",
+    conf.int = TRUE,
+    censor = FALSE,
+    risk.table = TRUE,
+    risk.table.col = "strata",
+    palette = unname(group_colors),
+    legend.title = "LTPA",
+    legend.labs = group_levels,
+    legend = "bottom",
+    xlim = c(30, 90),
+    break.x.by = 10,
+    xlab = "Age (years)",
+    ylab = "Cumulative incidence",
+    risk.table.height = 0.26,
+    risk.table.y.text.col = TRUE,
+    tables.theme = theme(axis.text.x = element_text(size = 10)),
+    ggtheme = theme_bw() +
+      theme(
+        axis.text.x = element_text(size = 12),
+        axis.text.y = element_text(size = 12),
+        axis.title = element_text(size = 12, face = "bold"),
+        legend.text = element_text(size = 9),
+        legend.title = element_text(size = 10, face = "bold")
+      )
+  )
+
+  km_plots[[nm]] <- km_obj$plot #local - Javi
+  ggsave(
+    filename = file.path(out_dir, "Kaplan_Meier_plot.png"),
+    plot = km_obj$plot,
+    units = "px",
+    width = 13000,
+    height = 8000,
+    dpi = 1200,
+    bg = "white"
+  )
+}
+```
+
+```{r}
+if (!requireNamespace("patchwork", quietly = TRUE)) {
+  stop("The patchwork package is required to build the multipanel figures.")
+}
+
+panel_theme <- theme( #local - Javi
+  text = element_text(size = 8, colour = "black"),
+  axis.title = element_text(size = 8.5, face = "bold", colour = "black"),
+  axis.title.x = element_text(size = 8.5, face = "bold", colour = "black", margin = margin(t = 3)),
+  axis.title.y = element_text(size = 8.5, face = "bold", colour = "black", margin = margin(r = 3)),
+  axis.text = element_text(size = 7.5, colour = "black"),
+  axis.text.x = element_text(size = 7.5, colour = "black"),
+  axis.text.y = element_text(size = 7.5, colour = "black"),
+  legend.title = element_text(size = 8, face = "bold"),
+  legend.text = element_text(size = 7),
+  legend.key.height = grid::unit(0.30, "cm"),
+  legend.key.width = grid::unit(0.48, "cm"),
+  legend.margin = margin(0, 0, 0, 0),
+  legend.box.margin = margin(0, 0, 0, 0),
+  legend.box = "vertical",
+  legend.spacing.y = grid::unit(0.03, "cm"),
+  plot.margin = margin(4, 4, 3, 5),
+  plot.tag = element_text(size = 11, face = "bold"),
+  plot.tag.position = c(0.015, 0.99)
+)
+
+save_three_plot_panel <- function(spline_plot, forest_plot, km_plot, output_stub) { #local - Javi
+  if (is.null(spline_plot) || is.null(forest_plot) || is.null(km_plot)) {
+    warning("Multipanel not generated because at least one source plot is missing: ", output_stub)
+    return(invisible(NULL))
+  }
+
+  panel_a <- spline_plot +
+    labs(tag = "A") +
+    panel_theme +
+    theme(
+      axis.text.x = element_text(size = 7.5, angle = 45, hjust = 1, vjust = 1, colour = "black"),
+      legend.position = "bottom",
+      plot.tag.position = c(0.06, 0.99)
+    )
+
+  panel_b <- forest_plot
+  forest_text_layers <- which(vapply(
+    panel_b$layers,
+    function(x) inherits(x$geom, "GeomText"),
+    logical(1)
+  ))
+  for (layer_id in forest_text_layers) {
+    panel_b$layers[[layer_id]]$aes_params$size <- 2.5
+  }
+  panel_b <- panel_b +
+    labs(tag = "B") +
+    panel_theme +
+    theme(
+      legend.position = "bottom",
+      plot.margin = margin(4, 10, 3, 5)
+    )
+
+  # A aporta la leyenda Q1-Q4 compartida por A y C. #local - Javi
+  panel_c <- km_plot +
+    labs(tag = "C") +
+    panel_theme +
+    theme(
+      legend.position = "none",
+      plot.tag.position = c(0.06, 0.99)
+    )
+
+  panel_design <- "
+AB
+CB
+DD
+"
+
+  combined_plot <- panel_a + panel_b + panel_c + patchwork::guide_area() +
+    patchwork::plot_layout(
+      design = panel_design,
+      widths = c(0.82, 1.18),
+      heights = c(1, 1, 0.18),
+      guides = "collect"
+    ) +
+    patchwork::plot_annotation(
+      theme = theme(
+        plot.background = element_rect(fill = "white", colour = NA),
+        plot.margin = margin(3, 3, 2, 3),
+        legend.box = "vertical",
+        legend.box.just = "center",
+        legend.spacing.y = grid::unit(0.03, "cm")
+      )
+    )
+
+  ggsave(
+    filename = paste0(output_stub, ".png"),
+    plot = combined_plot,
+    width = 6.7,
+    height = 6.4,
+    dpi = 600,
+    units = "in",
+    bg = "white"
+  )
+
+  ggsave(
+    filename = paste0(output_stub, ".tiff"),
+    plot = combined_plot,
+    width = 6.7,
+    height = 6.4,
+    dpi = 600,
+    units = "in",
+    compression = "lzw",
+    bg = "white"
+  )
+
+  rm(panel_a, panel_b, panel_c, combined_plot)
+  invisible(gc())
+}
+
+for (nm in names(stratified_results)) {
+  result_obj <- stratified_results[[nm]]
+  multipanel_dir <- file.path(
+    pa_spline_dir,
+    result_obj$sex_spec$sex_folder,
+    "Multipanel graph"
+  )
+  dir.create(multipanel_dir, recursive = TRUE, showWarnings = FALSE)
+
+  output_stub <- file.path(
+    multipanel_dir,
+    paste0(
+      "Figure_",
+      result_obj$sex_spec$sex_prefix,
+      "_",
+      result_obj$spec$short,
+      "_panel"
+    )
+  )
+
+  save_three_plot_panel(
+    spline_plots[[nm]],
+    forest_plots[[nm]],
+    km_plots[[nm]],
+    output_stub
+  )
+}
+
+```
+
