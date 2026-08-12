@@ -1,0 +1,23 @@
+# R session and project state
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+
+# Knitr and R Markdown intermediates
+*_cache/
+*_files/
+.knit.md
+
+# Local data and generated output directories
+Data/
+data/
+Resultados/
+Results/
+results/
+*.rds
+*.RDS
+
+# Operating-system files
+.DS_Store
+Thumbs.db
