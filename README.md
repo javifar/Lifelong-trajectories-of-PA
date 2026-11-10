@@ -1,6 +1,6 @@
 # Leisure-Time Physical Activity and Lifelong Blood Pressure Trajectories
 
-This repository contains the R Markdown analysis scripts accompanying the CORDELIA study of leisure-time physical activity (LTPA), blood pressure trajectories, and the age at which systolic and diastolic blood pressure thresholds are reached.
+This repository contains the R Markdown analysis scripts accompanying the CORDELIA study of leisure-time physical activity (LTPA), blood pressure trajectories, and the age at which systolic and diastolic blood pressure thresholds are reached. The files attached contain information about the database preprocess, and the LTPA as exposure. We have not attached each exposure script, which is almost identical to LTPA
 
 ## Study overview
 
