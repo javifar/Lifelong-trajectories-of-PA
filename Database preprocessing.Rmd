@@ -1,0 +1,1453 @@
+title: "Pre-processing database"
+author: "Javier Hernando"
+date: "2025-10-29"
+output: html_document
+---
+
+
+# 1. Load libraries
+
+```{r}
+
+library(haven)
+library(broom)
+library(tidyverse)
+library(nlme)
+library(writexl)
+library(ggthemes)
+#library(compareGroups)
+library(here)
+library(readr)
+library(tidyr)
+library(splines)
+library(lmtest)
+library(openxlsx)
+library(missForest)
+library(lubridate)
+library(DescTools)   
+library(dbscan)      
+library(ggforce)
+library(JMbayes2)
+library(JMbayes)
+library(JM)
+library(conflicted)
+library(WeightIt)
+library(cobalt)
+library(keras)
+library(survminer)
+library(ggpubr)
+library(WeightIt)
+library(cobalt)
+library(compareGroups)
+library(readxl)
+
+
+conflict_prefer("group_by", "dplyr")
+conflict_prefer("mutate", "dplyr")
+conflict_prefer("filter", "dplyr")
+conflict_prefer("select", "dplyr")
+conflict_prefer("lag", "dplyr")
+conflict_prefer("arrange", "dplyr")
+conflicts_prefer(dplyr::first)
+
+
+```
+
+
+# 2. Data Import and Preparation
+Load raw datasets (e.g., CSV), clean variables, handle missing values.
+
+```{r,eval=FALSE}
+
+# ------------------------------------------------------------
+# 2. Data Import and Preparation
+# Load raw datasets (e.g., CSV), clean variables, handle missing values.
+# ------------------------------------------------------------
+
+# ------------------------------------------------------------
+# 2.1 PA database (long format)
+# ------------------------------------------------------------
+
+load("G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PAS.RData")
+
+load("G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PAD.RData")
+
+library(dplyr)
+
+PAS <- PAS %>%
+  mutate(
+    codigo_unique = case_when(
+      cohorte == "35_CARGENCORS" ~ sub("-", "_", codigo_unique),   # solo el primero
+      TRUE ~ gsub("-", "_", codigo_unique)                        # todos los demás
+    )
+  )
+
+
+PAD <- PAD %>%
+  mutate(
+    codigo_unique = case_when(
+      cohorte == "35_CARGENCORS" ~ sub("-", "_", codigo_unique),   # solo el primero
+      TRUE ~ gsub("-", "_", codigo_unique)                        # todos los demás
+    )
+  )
+
+PA <- full_join(
+  PAS,
+  PAD,
+  by = c("codigo_unique", "cohorte", "data")
+)
+
+PA <- PA %>%
+  mutate(
+    codigo = coalesce(codigo.x, codigo.y),
+    age = coalesce(age.x, age.y)
+  ) %>%
+  select(-codigo.x, -codigo.y, -age.x, -age.y, -codigo)
+
+PA$cohorte <- sub("^\\d+_", "", PA$cohorte)
+
+# ------------------------------------------------------------
+# 2.2 Data paths
+# ------------------------------------------------------------
+
+# Data path
+data_path <- "G:/Otros ordenadores/PC1/IMIM/Cordelia/Data"
+
+#data_path <- "C:/Users/javie/Documents/Beca Río Hortega/Cordelia/Data"  
+
+
+# ------------------------------------------------------------
+# 2.3 INE SES data (import as character)
+# ------------------------------------------------------------
+
+# INE SES data. Import in character
+
+ine_ses_muni <- read_xlsx(
+  path = file.path(data_path, "INE", "Renta_neta_media_por_persona_y_municipio.xlsx")
+)
+
+
+
+# ------------------------------------------------------------
+# 2.4 Covariates database (long format) - currently disabled
+# ------------------------------------------------------------
+
+
+
+# ------------------------------------------------------------
+# 2.5 Load corresponding IDs from PADRIS and CORDELIA 
+# ------------------------------------------------------------
+
+# Loading corresponding IDs from PADRIS and CORDELIA
+id_map <- readRDS(file.path(data_path, "id_map.rds"))
+
+
+# ------------------------------------------------------------
+# 2.6 Physical Activity objects
+# ------------------------------------------------------------
+
+
+# Moderate-vigorous physical activity
+
+cordelia_mvpa <- readRDS(file.path(data_path, "Cordelia_mvpa.rds"))
+
+cordelia_mvpa <- cordelia_mvpa %>%
+  left_join(id_map %>%
+      select(id_CORDELIA, codigo_unique),
+    by = "id_CORDELIA")
+
+cordelia_mvpa <- cordelia_mvpa %>%
+  dplyr::relocate(codigo_unique, id_CORDELIA, .after = codigo)
+
+
+cordelia_mvpa <- cordelia_mvpa %>% 
+  rename(
+    PAS_cordelia = PAS,
+    PAD_cordelia = PAD
+  )                               
+
+# ------------------------------------------------------------
+# 2.7 Import CRF-PRS scores
+# ------------------------------------------------------------
+
+# Import the database of the CRF-PRS scores
+CRF_both_genders <- readr::read_table(
+  file.path(data_path, "PA_FIS", "CRF_both_genders.profile")
+)
+
+
+# ------------------------------------------------------------
+# 2.8 Import PCA and merge with the CRF database
+# ------------------------------------------------------------
+
+# Import PCA and merge with the database
+eigen_path_tot_cat <- file.path(data_path, "PA_FIS", "PCA_CORDELIA_CAT.eigenvec")
+
+# Read the PCA file
+pca <- read_table(
+  eigen_path_tot_cat,
+  col_names = F
+)
+
+# CRF-PRSs data: Left join by codigo_unique: id_CORDELIA, IID and FID
+pca <- setNames(pca, c("FID", "IID", paste0("PC", 1:(ncol(pca) - 2))))
+
+# Merging PCA with the CRF database
+CRF_both_genders <- inner_join(CRF_both_genders, pca, by = c("FID", "IID"))
+
+
+# ------------------------------------------------------------
+# 2.9 Merge PADRIS databases by "codigo_unique"
+# ------------------------------------------------------------
+
+# Merge PADRIS databases by "codigo_unique" --> adding PAS,PAD repeated measurements
+
+ids_keep <- intersect(PA$codigo_unique, cordelia_mvpa$codigo_unique)
+
+dat <- PA %>%
+  dplyr::filter(codigo_unique %in% ids_keep) %>%
+  dplyr::left_join(
+    cordelia_mvpa %>%
+      dplyr::distinct(codigo_unique, .keep_all = TRUE),
+    by = c("codigo_unique", "cohorte"))
+
+  
+cohortes_interes <- c("REGICOR", "ACRISC", "ARTPER", "ILERVAS")
+
+dat <- dat %>% filter(cohorte %in% cohortes_interes)
+
+
+# ------------------------------------------------------------ #
+
+# ------------------------------------------------------------ #
+
+dat <- dat %>%
+  mutate(data = as.Date(data))
+
+dat <- dat %>%
+  mutate(year = as.integer(format(data, "%Y")))
+
+
+# ------------------------------------------------------------
+# 2.10 Select target cohorts and clean variables
+# ------------------------------------------------------------
+
+
+dat$cohorte <- as.factor(dat$cohorte)
+
+# ------------------------------------------------------------
+# 2.11 CRF-PRSs merge
+# ------------------------------------------------------------
+
+# CRF-PRSs merge
+
+dat <- dat %>%
+  left_join(
+    CRF_both_genders,
+    by = c("IID", "FID")
+  )
+
+
+# ------------------------------------------------------------
+# 2.12 Add SES from INE data (Media_cat y median_cat)
+# ------------------------------------------------------------
+
+# Add SES from INE data
+# Media_cat y median_cat
+
+dat <- dat %>%
+  mutate(municip = as.character(municip)) %>%
+  left_join(
+    ine_ses_muni %>%
+      mutate(codigo_municipio = as.character(codigo_municipio)),
+    by = c("municip" = "codigo_municipio")
+  )
+
+# Relocate renta variables after year
+dat <- dat %>%
+  relocate(
+    year, media_cat, median_cat,
+    .after = municip)
+
+dat <- dat %>% filter(!is.na(median_cat)) 
+
+# ------------------------------------------------------------
+# 2.13 Cleaning variables
+# ------------------------------------------------------------
+
+# Cleaning 'sexo' variable
+dat$sexo <- droplevels(dat$sexo)
+
+#Save database 
+
+save(dat, file = "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PA.RData")
+
+# ------------------------------------------------------------
+# 2.14 Optional checks and cleanup
+# ------------------------------------------------------------
+
+# dat_check <- dat
+
+# Clean up temporary objects
+
+rm(covar, pca, id_map, CRF_both_genders, data_path, eigen_path_tot_cat, ine_ses2, ine_ses_muni)
+
+
+```
+
+
+##2.1 Load data
+
+```{r}
+
+load("G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PA.RData")
+
+```
+
+
+
+## 2.1 Checking 2008 PADRIS & Missing SCORE + PCs values
+
+```{r,eval=FALSE}
+
+# --- Prepare dataset with 'period' variable ------------------------------------
+
+dat_check <- dat %>%
+  mutate(
+    fecha   = as.Date(data),                         # asegura clase Date
+    period  = ifelse(fecha >= as.Date("2008-01-01"), 1, 0),  # 1 = ≥2008
+    period  = factor(period, levels = c(0,1),
+                     labels = c("Before 2008","After 2008"))
+  )
+
+
+dat_check <- as.data.frame(dat_check)
+
+if (!"period" %in% names(dat_check)) {
+  dat_check <- dat_check %>%
+    mutate(
+      data   = as.Date(data),
+      period = ifelse(data < as.Date("2008-01-01"), "pre2008", "post2008")
+    ) %>%
+    mutate(period = factor(period, levels = c("pre2008","post2008")))
+}
+
+# --- 1) Checking variables  ---------------------------------------------------
+covars <- c("fumador","diabetes","hipercol","HTA","niv_cult")
+
+# Fuerza a factor (sin cambiar etiquetas existentes)
+dat_check[covars] <- lapply(dat_check[covars], function(x) factor(x) |> droplevels())
+
+# --- 2) Logísticas univariantes: period ~ cada covariable ----------------------
+
+uni_tab <- map_dfr(covars, function(v){
+  d <- dat_check %>%
+    select(period, all_of(v)) %>%
+    filter(!is.na(period), !is.na(.data[[v]])) %>%
+    droplevels()
+
+  # After cleaning database , check if there is enough data to run the model
+  if (nrow(d) == 0 || nlevels(d$period) < 2 || nlevels(d[[v]]) < 2) {
+    return(tibble(predictor = v, term = NA_character_, OR = NA_real_,
+                  LCL = NA_real_, UCL = NA_real_, p.value = NA_real_))
+  }
+
+  
+  fit <- glm(period ~ ., data = d, family = binomial)
+
+  tidy(fit, exponentiate = TRUE, conf.int = TRUE) %>%
+    filter(term != "(Intercept)") %>%
+    transmute(predictor = v, term, OR = estimate,
+              LCL = conf.low, UCL = conf.high, p.value)
+})
+
+uni_tab <- uni_tab %>% arrange(predictor, term)
+print(uni_tab)
+
+#-----------------------------------------------
+# 2) Table +  p-value
+#-----------------------------------------------
+one_var <- function(v){
+  d <- dat_check %>%
+    select(period, all_of(v)) %>%
+    filter(!is.na(period), !is.na(.data[[v]])) %>%
+    droplevels()
+  if (nrow(d) == 0 || nlevels(d[[v]]) < 1) return(NULL)
+
+  tab <- table(d$period, d[[v]])
+  # p-value: χ², if n observations < 5, Fisher
+  cs <- suppressWarnings(chisq.test(tab))
+  pval <- if (any(cs$expected < 5)) fisher.test(tab)$p.value else cs$p.value
+
+  # percentages per row (period)
+  pct <- prop.table(tab, margin = 1) * 100
+  levs <- colnames(tab)
+
+  tibble(
+    variable    = v,
+    level       = levs,
+    n_before    = as.integer(tab["Before 2008", levs, drop = TRUE]),
+    pct_before  = round(pct["Before 2008", levs, drop = TRUE], 1),
+    n_after     = as.integer(tab["After 2008",  levs, drop = TRUE]),
+    pct_after   = round(pct["After 2008",  levs, drop = TRUE], 1),
+    p_value     = c(pval, rep(NA_real_, length(levs) - 1))  # p solo en 1ª fila
+  )
+}
+
+summary_tab <- map_dfr(covars, one_var) %>%
+  mutate(
+    `Before 2008` = sprintf("%d (%.1f%%)", n_before, pct_before),
+    `After 2008`  = sprintf("%d (%.1f%%)", n_after,  pct_after)
+  ) %>%
+  select(variable, level, `Before 2008`, `After 2008`, p_value) %>%
+  arrange(variable, level)
+
+print(summary_tab, n = Inf)
+
+
+#-----------------------------------------------
+# 3) Summary 
+#-----------------------------------------------
+
+missing_data <- dat %>% 
+  # Creamos una versión "TOTAL" y la unimos a los datos originales
+  bind_rows(
+    dat %>% 
+      mutate(cohorte = "TOTAL")
+  ) %>% 
+  group_by(cohorte) %>% 
+  summarise(
+    across(
+      c(FID, SCORE),
+      list(
+        n         = ~ n(),                           # nº de filas
+        n_unique  = ~ n_distinct(.x, na.rm = TRUE), # nº de valores únicos (sin NA)
+        n_missing = ~ sum(is.na(.x))                # nº de NA
+      ),
+      .names = "{.col}_{.fn}"
+    ),
+    .groups = "drop"
+  )
+
+
+#write.xlsx(uni_tab, "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/Descriptiva/PADRIS_2008_logistic_reg.xlsx")
+
+#write.xlsx(summary_tab, "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/Descriptiva/PADRIS_2008_descriptiva.xlsx")
+
+
+#----------------------------------------
+
+#----------------------------------------
+
+cohortes_interes <- c("REGICOR", "ACRISC", "ARTPER", "ILERVAS")
+
+
+
+# Load the source and ID mapping even when the preprocessing chunk was skipped.
+cordelia_mvpa <- readRDS("G:/Otros ordenadores/PC1/IMIM/Cordelia/Data/Cordelia_mvpa.rds") %>%
+  dplyr::left_join(
+    readRDS("G:/Otros ordenadores/PC1/IMIM/Cordelia/Data/id_map.rds") %>%
+      dplyr::select(id_CORDELIA, codigo_unique),
+    by = "id_CORDELIA"
+  ) %>%
+  dplyr::filter(cohorte %in% cohortes_interes) 
+ids_no_match <-cordelia_mvpa %>%
+  dplyr::semi_join(dat %>% dplyr::distinct(cohorte, codigo_unique),
+                   by = c("cohorte", "codigo_unique")) %>%
+  dplyr::select(cohorte, codigo_unique)
+
+ids_no_match
+
+
+
+
+ids_no_match_unicos <- ids_no_match %>%
+  dplyr::distinct(codigo_unique, .keep_all = TRUE)
+
+ids_no_match_unicos
+
+
+
+```
+
+
+# 3. Pre-Analysis & preparation
+##3.1 Missing values and quartiles of physical activity
+
+```{r}
+
+# We transform 9 values == (unknown) in NAs to impute afterwards
+
+dat <- dat %>%
+  dplyr::mutate(across(
+    c(fumador, diabetes, hipercol, act_fis, HTA, HTA_TTO, niv_cult, ano_nac, median_cat),
+    ~ ifelse(. == 9, NA, .)))
+
+# We create quartiles of physical activity for each cohort
+
+dat <- dat %>%
+  group_by(cohorte) %>%
+  mutate(act_fis_qt = ntile(act_fis, 4)) %>%
+  ungroup()
+
+dat <- dat %>% relocate(act_fis_qt, .after = act_fis)
+
+```
+
+###3.1.1 Quality check of variables before imputation
+
+```{r, eval=FALSE}
+
+##################IMPUTATION######################
+
+# Total de NAs por variable
+vars <- c("age", "sexo", "hipercol", "fumador", "diabetes", "HTA", "HTA_TTO", "IMC", "median_cat", "cohorte", "ano_nac")
+
+
+
+sapply(dat[vars], function(x) sum(is.na(x))/length(x)*100)
+
+length(which(is.na(dat$fumador)))/dim(dat)[1]*100 
+length(which(is.na(dat$median_cat)))/dim(dat)[1]*100 
+length(which(is.na(dat$diabetes)))/dim(dat)[1]*100 
+length(which(is.na(dat$hipercol)))/dim(dat)[1]*100 
+length(which(is.na(dat$HTA)))/dim(dat)[1]*100 
+length(which(is.na(dat$HTA_TTO)))/dim(dat)[1]*100 
+length(which(is.na(dat$IMC)))/dim(dat)[1]*100 
+
+
+names(dat[, sapply(dat, function(col) any(col == 9, na.rm = TRUE))])
+
+# Check if any participant with all values as NA
+
+vars <- c("sexo", "diabetes", "fumador", "hipercol", "HTA", "HTA_TTO", "IMC", "cohorte", "ano_nac", "median_cat")
+
+
+
+
+
+```
+
+##3.1.2 Check of consistency of variables before imputation
+
+```{r, eval=FALSE}
+################
+##### Missingness
+
+
+# ==== 0) Lista de variables con missing que quieres estudiar ====
+vars_miss <- c("fumador", "niv_cult", "diabetes", "hipercol", "HTA", "HTA_TTO", "IMC")
+
+# ==== 1) Calcula %NA por variable (comprobación rápida) ====
+pct_na <- sapply(dat[vars_miss], function(x) mean(is.na(x)) * 100)
+round(pct_na, 3)
+
+# ==== 2) Define predictors "baseline"  ====
+
+pred_base <- c("age", "sexo", "median_cat", "cohorte", "ano_nac")
+
+# Qué predictores tienen 0% NA?
+pred_ok <- pred_base[sapply(dat[pred_base], function(x) mean(is.na(x)) == 0)]
+pred_ok
+# If pred_ok is empty, something is wrong
+
+# ==== 3) Missingness with chunk analysis (F.Harrell) ====
+
+test_missingness <- function(var, preds, data) {
+  miss <- as.integer(is.na(data[[var]]))
+  data2 <- data
+  data2$miss_tmp <- miss
+
+  # null model and predictors
+  m0 <- glm(miss_tmp ~ 1, data = data2, family = binomial())
+  f1 <- as.formula(paste("miss_tmp ~", paste(preds, collapse = " + ")))
+  m1 <- glm(f1, data = data2, family = binomial())
+
+  lrt <- anova(m0, m1, test = "LRT")
+  p_global <- lrt$`Pr(>Chi)`[2]
+
+  # N  (por si algún predictor no era 0% NA y se cayeron filas)
+  n_used <- nobs(m1)
+
+  data.frame(
+    variable = var,
+    miss_pct = mean(miss) * 100,
+    n_used = n_used,
+    p_global_LRT = p_global
+  )
+}
+
+# ==== 4) Execute and table creation ====
+res <- do.call(rbind, lapply(vars_miss, test_missingness, preds = pred_ok, data = dat))
+res$p_global_LRT <- signif(res$p_global_LRT, 3)
+res$miss_pct <- round(res$miss_pct, 3)
+res
+
+```
+
+
+##3.2 Imputation
+
+```{r}
+
+# This code selects the first non-NA value for each variable, avoiding inconsistent values during imputation
+
+vars <- c("sexo", "hipercol", "fumador", "diabetes", "HTA","HTA_TTO","IMC",  "cohorte")
+vars_factor <- setdiff(vars, "IMC")
+imc_numeric <- as.numeric(as.character(dat$IMC))
+stopifnot(!any(!is.na(dat$IMC) & is.na(imc_numeric)))
+dat$IMC <- imc_numeric
+rm(imc_numeric)
+
+dat_imput <- dat %>% 
+  arrange(id_CORDELIA, data) %>%             # 1️⃣ temporal ordering
+  group_by(id_CORDELIA) %>%                  # 2️⃣ group by individual
+  summarise(
+    across(all_of(vars),
+           ~ dplyr::first(.x, na_rm = TRUE),         # 3️⃣ first non-NA (or NA if none)
+           .names = "{.col}"),
+    .groups = "drop"
+  )
+
+# A second summarisation just to pull out baseline covariates if needed
+dat_imput2 <- dat %>%
+  group_by(id_CORDELIA) %>%
+  summarise(across(c(sexo, diabetes, fumador, hipercol, HTA, HTA_TTO, IMC, cohorte, median_cat, ano_nac), ~ first(na.omit(.x)), .names = "{.col}")) %>% ungroup()
+
+
+# Apply missForest for imputation
+# vars y vars_factor se definen antes de crear dat_imput.
+
+# Ensure these are factors before imputing
+
+dat_imput[vars_factor] <- lapply(dat_imput[vars_factor], as.factor)
+dat_imput <- as.data.frame(dat_imput)
+codigo_id <- dat_imput$id_CORDELIA
+
+set.seed(123)  # For reproducibility
+imputados <- missForest(dat_imput[, vars])
+ximp <- imputados$ximp
+ximp$id_CORDELIA <- codigo_id
+
+
+# Move the identifier back to the front
+ximp <- ximp %>% relocate(id_CORDELIA, .before = sexo)
+
+# Join the imputed values back into the main dataset
+dat2 <- dat %>% 
+  select(-all_of(vars)) %>%         # drop the original columns (optional)
+  left_join(ximp, by = "id_CORDELIA")
+
+# Rearranging columns
+dat2 <- dat2 %>% 
+   # 2) resto de variables justo detrás de FC
+  relocate(geaf_mod, geaf_int, PHENO, CNT, CNT2, SCORE, PC1:PC10, .after = FC)
+
+
+# Re-factor the covariates in both original and imputed datasets
+dat[vars_factor]  <- lapply(dat[vars_factor],  as.factor)
+dat2[vars_factor] <- lapply(dat2[vars_factor], as.factor)
+
+# Convert the date column to Date class
+
+dat2 <- dat2 %>% mutate(data = as.Date(data, format = "%d/%m/%Y"))
+dat3 <- dat2
+
+
+```
+
+####3.2.1 Comprobación de la imputación
+
+```{r, eval=FALSE}
+
+# === Imputation Check: Compare Original and Imputed Values ===
+
+# Step 1: Filter Complete Cases
+# Extract rows from 'dat_imput' with no missing values
+
+check <- dat_imput %>% 
+  filter(if_all(everything(), ~ !is.na(.)))
+
+# From the imputed data (ximp), keep only those with matching IDs
+
+ximp_check <- ximp %>%
+  filter(id_CORDELIA %in% check$id_CORDELIA)
+
+# Step 2: Ensure Matching Row Order by Sorting
+check <- check %>% arrange(id_CORDELIA)
+ximp_check <- ximp_check %>% arrange(id_CORDELIA)
+
+# Step 3: Compare Only the Imputed Variables
+# 'vars' should be a vector of column names that were imputed
+
+comparacion <- check[vars] == ximp_check[vars]
+
+# Step 4: Summarize and Report Matching Status
+coincidencias_totales <- all(comparacion, na.rm = TRUE)
+
+if (coincidencias_totales) {
+  cat("✅ All values match perfectly for rows with no original missing values.\n")
+} else {
+  cat("⚠️ Differences found in the following cells (row, column):\n")
+  print(which(!comparacion, arr.ind = TRUE))
+}
+
+```
+
+#4 Cleaning database: > one visit, NAs, outliers
+
+```{r}
+
+# ------------------------------------------------------------
+# Cleaning / QC of dat2 (NO changes to logic or order)
+# ------------------------------------------------------------
+# [TRACKING] Función auxiliar para contar individuos únicos por cohorte
+
+count_ids <- function(df, label) {
+  tracking_by_cohort <- df %>%
+    group_by(cohorte) %>%
+    summarise(n_individuos = n_distinct(id_CORDELIA), .groups = "drop")
+
+  tracking_total <- df %>%
+    summarise(
+      cohorte = "TOTAL",
+      n_individuos = n_distinct(id_CORDELIA)
+    )
+
+  bind_rows(tracking_by_cohort, tracking_total) %>%
+    mutate(paso = label)
+}
+
+# [TRACKING] Conteo inicial antes de cualquier filtro
+tracking <- count_ids(dat2, "0. Inicio")
+
+# ------------------------------------------------------------
+# 1) Remove rows with missing physical activity
+# ------------------------------------------------------------
+
+# new database after removing rows without physical activity baseline measure
+dat2 <- dat2[!is.na(dat2$act_fis),]
+tracking <- bind_rows(tracking, count_ids(dat2, "1. Sin act_fis basal"))  # [TRACKING]
+
+
+
+# ------------------------------------------------------------
+# 2) Remove individuals with only one visit (no follow-up)
+
+# ------------------------------------------------------------
+
+# Identify individuals with only one visit
+no_followup <- dat2 %>% 
+  group_by(id_CORDELIA) %>% 
+  summarise(n_visits = n(), .groups="drop") %>% 
+  filter(n_visits < 2)
+
+dat2 <- dat2 %>%
+  filter(! id_CORDELIA %in% no_followup$id_CORDELIA)
+tracking <- bind_rows(tracking, count_ids(dat2, "2. Sin seguimiento"))  # [TRACKING]
+
+
+
+# ------------------------------------------------------------
+# 3) Remove individuals missing genetic information
+# ------------------------------------------------------------
+
+#Remove individuals missing genetic information
+no_genotype <- dat2 %>%
+  group_by(id_CORDELIA) %>%
+  summarise(has_na_cnt = any(is.na(CNT)), .groups = "drop") %>%
+  filter(has_na_cnt)   
+
+dat2 <- dat2 %>%
+  anti_join(no_genotype, by = "id_CORDELIA")
+tracking <- bind_rows(tracking, count_ids(dat2, "3. Sin genotipo"))  # [TRACKING]
+
+
+
+# ------------------------------------------------------------
+# 4) Basic plausibility filters (age)
+# ------------------------------------------------------------
+
+dat2 <- dat2 %>%
+  filter(PAS > 30 & PAS < 300) %>%
+  filter(PAD > 20 & PAD < 150) %>%
+  filter(age >= 30 & age <= 90)
+
+tracking <- bind_rows(tracking, count_ids(dat2, "4. Filtros PAS/PAD/edad"))  # [TRACKING]
+
+
+# ------------------------------------------------------------
+# 5) Identify PAS/PAD spike candidates using temporal plausibility
+# ------------------------------------------------------------
+
+#Pegamos la función 
+#source("G:/Otros ordenadores/PC1/IMIM/Cordelia/PA_PADRIS/R files/flag_bp_outliers.R")
+
+#flagged_bp <- flag_bp_outliers(dat2, id_col = "id_CORDELIA", date_col = "data", sbp_col = "PAS", dbp_col = "PAD", sbp_min = 30, sbp_max = 300, dbp_min = 20, dbp_max = 150, min_pulse_pressure = 10,max_gap_days = 90, mad_multiplier = 3, sbp_floor = 20, dbp_floor = 12, neighbor_diff_sbp = 10, neighbor_diff_dbp = 6, return_only_flagged = FALSE)
+
+#outliers_bp <- flagged_bp %>% filter(flag_any) %>% select(id_CORDELIA, data, PAS, PAD, prev_sbp, next_sbp, prev_dbp, next_dbp, days_prev,    exp_sbp, exp_dbp, resid_sbp, resid_dbp, neigh_diff_sbp, neigh_diff_dbp,mad_sbp, mad_dbp, thr_sbp, thr_dbp, abs_implausible_sbp, abs_implausible_dbp, relational_implausible, temporal_spike_sbp, temporal_spike_dbp, flag_reason)
+
+#print(outliers_bp)
+
+#flag_summary <- summarise_bp_flags(flagged_bp)
+#print(flag_summary)
+
+
+# ------------------------------------------------------------
+# 6) Keep flags in main database and create sensitivity dataset
+# ------------------------------------------------------------
+
+#dat2_flagged <- flagged_bp
+
+#keys_to_remove <- outliers_bp %>%   distinct(id_CORDELIA, data)
+
+# dat2_sensitivity <- dat2 %>%  anti_join(keys_to_remove, by = c("id_CORDELIA", "data"))
+
+#n_original <- nrow(dat2)
+#n_sensitivity <- nrow(dat2_sensitivity)
+
+#cat("Original rows: ", n_original, "\n", "Sensitivity rows: ", n_sensitivity, "\n", "Flagged rows: ", n_original - n_sensitivity, "\n")
+
+
+
+# ------------------------------------------------------------
+# 7) Remove individuals without renta (INE SES missing)
+# ------------------------------------------------------------
+
+ids_sin_renta <- dat2 %>%
+  group_by(id_CORDELIA) %>%
+  summarise(
+    sin_renta = all(is.na(median_cat)),
+    .groups = "drop"
+  ) %>%
+  filter(sin_renta) %>%
+  pull(id_CORDELIA)
+
+dat2 <- dat2 %>%
+  filter(!id_CORDELIA %in% ids_sin_renta)
+
+tracking <- bind_rows(tracking, count_ids(dat2, "7. Sin renta"))  # [TRACKING]
+
+tracking <- tracking %>%
+  arrange(cohorte, paso) %>%
+  group_by(cohorte) %>%
+  mutate(perdidos = lag(n_individuos) - n_individuos) %>%
+  ungroup()
+
+# [TRACKING] Flowchart del total de participantes unicos
+tracking_export_path <- "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/Descriptiva"
+dir.create(tracking_export_path, recursive = TRUE, showWarnings = FALSE)
+
+write.xlsx(
+  tracking,
+  file.path(tracking_export_path, "tracking_exclusiones.xlsx")
+)
+
+
+
+
+tracking_total <- tracking %>%
+  filter(cohorte == "TOTAL") %>%
+  mutate(
+    y = rev(seq_len(n())),
+    etiqueta = if_else(
+      paso == "0. Inicio",
+      paste0(
+        paso,
+        "\nParticipantes unicos: n = ",
+        scales::comma(n_individuos)
+      ),
+      paste0(
+        paso,
+        "\nParticipantes unicos restantes: n = ",
+        scales::comma(n_individuos),
+        "\nPerdidos en este paso: n = ",
+        scales::comma(perdidos)
+      )
+    ),
+    tipo = if_else(paso == "0. Inicio", "inicio", "filtro")
+  )
+
+flowchart_arrows <- tracking_total %>%
+  transmute(y = y, yend = lead(y)) %>%
+  filter(!is.na(yend))
+
+p_tracking_total <- ggplot(tracking_total, aes(x = 0, y = y)) +
+  geom_segment(
+    data = flowchart_arrows,
+    aes(x = 0, xend = 0, y = y - 0.38, yend = yend + 0.38),
+    inherit.aes = FALSE,
+    linewidth = 0.6,
+    colour = "#5B6572",
+    arrow = grid::arrow(length = grid::unit(0.16, "inches"), type = "closed")
+  ) +
+  geom_label(
+    aes(label = etiqueta, fill = tipo),
+    colour = "#1F2933",
+    size = 4.1,
+    lineheight = 1,
+    label.size = 0.25,
+    label.padding = grid::unit(0.25, "lines"),
+    label.r = grid::unit(0.15, "lines")
+  ) +
+  scale_fill_manual(
+    values = c(inicio = "#D9EAF4", filtro = "#F4F1DE"),
+    guide = "none"
+  ) +
+  coord_cartesian(xlim = c(-0.85, 0.85), clip = "off") +
+  labs(
+    title = "Flowchart del tracking de muestras",
+    subtitle = "TOTAL de participantes unicos"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5, size = 13),
+    plot.subtitle = element_text(hjust = 0.5, size = 10),
+    plot.margin = margin(15, 40, 15, 40)
+  )
+
+ggsave(
+  filename = file.path(tracking_export_path, "flowchart_tracking_total.png"),
+  plot = p_tracking_total,
+  width = 7,
+  height = max(6, nrow(tracking_total) * 1.35),
+  dpi = 300
+)
+
+
+
+#write.xlsx(outliers_bp,"G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/Descriptiva/bp_flagged_rows.xlsx", rowNames = FALSE)
+
+#write.xlsx( flag_summary,"G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/Descriptiva/bp_flag_summary.xlsx",rowNames = FALSE)
+
+# ------------------------------------------------------------
+# 9) Rename sex variable and convert to numeric
+# ------------------------------------------------------------
+dat2$sexo <- factor(dat2$sexo,
+                    levels = c("Hombre","Mujer"),                    labels = c("1","2"))
+
+
+dat2$median_cat <- as.numeric(dat2$median_cat)
+
+# ------------------------------------------------------------
+# 10) Clean up temporary objects
+# ------------------------------------------------------------
+  
+
+# Clean up temporary objects
+rm(ximp, codigo_id, imputados, dat_imput, dat2_clean, abs_thresh, n_cleaned, n_original, outliers_abs10, keys_to_remove, no_genotype, no_followup, dat_imput2)
+
+```
+
+#5. Save the preprocessed database
+
+```{r}
+
+# Define the output path
+#output_path <- "C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Data/"
+
+output_path <- "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/"
+
+
+# Save the final preprocessed database as an RDS file
+
+saveRDS(dat2, file = paste0(output_path, "PA_database_mvpa.rds"))
+
+```
+
+
+#6. Database QC — Baseline descriptive characteristics
+
+```{r}
+
+# ============================================================
+
+# 6. Database QC — Baseline descriptive characteristics
+
+# Output folder: .../Descriptiva/Database QC
+
+# ============================================================
+
+export_path <- "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/Descriptiva"
+
+#export_path <- "C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Resultados/Descriptiva"
+dir.create(export_path, recursive = TRUE, showWarnings = FALSE)
+
+
+
+# ------------------------------------------------------------
+
+# 6.1) Baseline dataset (first measurement per subject)
+
+# ------------------------------------------------------------
+
+# General characteristics of my population
+
+## 1. Convert “fec_inc” to Date and select the first measurement per subject
+
+summary_population <- dat2 %>%
+
+# Parse the character date into a Date object
+
+mutate(data_baseline = as.Date(data, format = "%Y-%m-%d")) %>%
+
+# For each subject, keep only the row with the earliest fec_inc
+
+group_by(id_CORDELIA) %>%
+slice_min(order_by = data, n = 1, with_ties = FALSE) %>%
+ungroup()
+
+
+
+# ------------------------------------------------------------
+
+# 6.2) Variables to summarise
+
+# ------------------------------------------------------------
+
+vars <- c("age", "PAS", "PAD", "HTA", "HTA_TTO", "hipercol", "diabetes", "IMC", "fumador", "sexo", "cohorte", "median_cat")
+
+# ------------------------------------------------------------
+
+# 6.3) Overall descriptive table (entire population)
+
+# ------------------------------------------------------------
+
+desc_overall <- compareGroups(
+formula = as.formula(paste("~", paste(vars, collapse = " + "))),method = c(median_cat=2),
+data    = summary_population
+)
+
+table_overall <- createTable(desc_overall)
+
+export2xls(table_overall, file = file.path(export_path, "overall_summary.xlsx"))
+
+# ------------------------------------------------------------
+
+# 6.4) Stratified descriptive table by sex
+
+# ------------------------------------------------------------
+
+desc_overall_sex <- compareGroups(
+formula = sexo ~ age + PAS + PAD + HTA + HTA_TTO +  hipercol + diabetes + IMC + fumador + median_cat, method = c(median_cat=2), data = summary_population)
+
+table_overall_sex <- createTable(desc_overall_sex)
+print(table_overall_sex)
+
+export2xls(
+table_overall_sex,
+file = file.path(export_path, "sex_baseline.xlsx")
+)
+
+# Table by cohort
+# Combining REGICOR + ACRISC
+
+summary_population <- summary_population %>%
+  mutate(cohorte = fct_collapse(cohorte,
+    "REGICOR + ACRISC" = c("REGICOR", "ACRISC")
+  ))
+
+desc_overall_cohort <- compareGroups(
+formula = cohorte ~ age + sexo + PAS + PAD + HTA + HTA_TTO +  hipercol + diabetes + IMC + fumador + median_cat, method = c(median_cat=2), data = summary_population)
+
+table_overall_cohort <- createTable(desc_overall_cohort)
+print(table_overall_cohort)
+
+export2xls(table_overall_cohort,
+file = file.path(export_path, "cohort_baseline.xlsx"))
+
+# ------------------------------------------------------------
+
+# 6.5) PAS,PAD categories at baseline (counts and percentages)
+
+# ------------------------------------------------------------
+tab_PAS <- summary_population %>%
+  mutate(
+    PAS_cat = case_when(
+      PAS < 120 ~ "<120 mmHg",
+      PAS >= 120 & PAS < 130 ~ "120–129 mmHg",
+      PAS >= 130 & PAS < 140 ~ "130–139 mmHg",
+      PAS >= 140 ~ "≥140 mmHg",
+      TRUE ~ NA_character_
+    ),
+    PAS_cat = factor(
+      PAS_cat,
+      levels = c("<120 mmHg", "120–129 mmHg", "130–139 mmHg", "≥140 mmHg")
+    )
+  ) %>%
+  count(PAS_cat, name = "n") %>%
+  mutate(
+    pct = round(100 * n / sum(n, na.rm = TRUE), 1),
+    `n (%)` = paste0(n, " (", pct, "%)")
+  )
+
+
+tab_PAD <- summary_population %>%
+  mutate(
+    PAD_cat = case_when(
+      PAD < 80 ~ "<80 mmHg",
+      PAD >= 80 & PAD < 90 ~ "80–89 mmHg",
+      PAD >= 90 ~ "≥90 mmHg",
+      TRUE ~ NA_character_
+    ),
+    PAD_cat = factor(
+      PAD_cat,
+      levels = c("<80 mmHg", "80–89 mmHg", "≥90 mmHg")
+    )
+  ) %>%
+  count(PAD_cat, name = "n") %>%
+  mutate(
+    pct = round(100 * n / sum(n, na.rm = TRUE), 1),
+    `n (%)` = paste0(n, " (", pct, "%)")
+  )
+
+
+
+# ------------------------------------------------------------
+
+# 6.6) Age groups in the cohort (from dat2)
+
+# ------------------------------------------------------------
+
+# 4. Age groups in the cohort# === Prepare dataset for age-based grouping and measurement extraction ===
+
+# we use dat after removing rows without physical activity baseline measure
+
+age_group_data <- dat2 %>%
+mutate(age_group = cut(age, breaks = seq(30, 90, by = 10),right = FALSE)) %>%
+dplyr::select(id_CORDELIA, age, age_group, data, PAS,PAD, cohorte)
+
+res_age_group_data <- age_group_data %>%
+group_by(age_group) %>%
+summarise(n_individuos = n_distinct(id_CORDELIA), .groups = "drop")
+
+write.xlsx(
+res_age_group_data,
+file.path(export_path, "number_individuals_per_age_group_and.xlsx")
+)
+
+# ------------------------------------------------------------
+
+# 6.7) Birth years in the cohort (QC)
+
+# ------------------------------------------------------------
+
+
+#5. Birth years in the cohort
+qc_yob <- dat2 %>%
+group_by(id_CORDELIA) %>%
+summarise(
+n_years = n_distinct(ano_nac, na.rm = TRUE),
+anos    = paste(sort(unique(ano_nac)), collapse = ";"),
+.groups = "drop"
+) %>%
+arrange(desc(n_years))
+
+ids_inconsistentes <- qc_yob %>% filter(n_years > 1)
+
+Mode <- function(x) {
+x <- x[!is.na(x)]
+if (length(x) == 0) return(NA)
+ux <- unique(x)
+ux[which.max(tabulate(match(x, ux)))]
+}
+
+yob_por_id <- dat2 %>%
+group_by(id_CORDELIA) %>%
+summarise(ano_nac = Mode(ano_nac), .groups = "drop")
+
+freq_yob <- yob_por_id %>%
+filter(!is.na(ano_nac)) %>%
+count(ano_nac, name = "n") %>%
+arrange(ano_nac) %>%
+mutate(pct = n / sum(n))
+
+freq_yob
+
+
+
+# ------------------------------------------------------------
+
+# MISSING VALUES IN THE CLEANING PROCESS
+
+# ------------------------------------------------------------
+
+
+# [TRACKING] Tabla resumen final
+tracking_wide <- tracking %>%
+  select(paso, cohorte, n_individuos) %>%
+  pivot_wider(names_from = cohorte, values_from = n_individuos)
+
+print(tracking_wide)
+
+# Exportacion final del tracking en formato largo, ancho y total
+openxlsx::write.xlsx(
+  x = list(
+    tracking_long = tracking,
+    tracking_wide = tracking_wide,
+    tracking_total = tracking_total %>% select(paso, n_individuos, perdidos)
+  ),
+  file = file.path(export_path, "tracking_exclusiones.xlsx"),
+  overwrite = TRUE
+)
+
+
+```
+
+#7. Database QC — Representativeness & follow-up structure
+
+```{r}
+
+# ============================================================
+
+# 7. Database QC — Representativeness & follow-up structure
+
+# (Age groups, counts, measurements, and act_fis quartiles)
+
+# Output folder: .../Descriptiva/Database QC
+
+# ============================================================
+
+# ------------------------------------------------------------
+
+# 7.0) Export folder
+
+# ------------------------------------------------------------
+
+export_path <- "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/Descriptiva/Database QC"
+dir.create(export_path, recursive = TRUE, showWarnings = FALSE)
+
+# ------------------------------------------------------------
+
+# 7.1) Prepare dataset for age-based grouping and measurement extraction
+
+# ------------------------------------------------------------
+
+age_group_data <- dat2 %>%
+filter(age >= 30 & age <= 90) %>%
+mutate(age_group = cut(age, breaks = seq(30, 90, by = 10), right = FALSE)) %>%
+dplyr::select(id_CORDELIA, age, age_group, data, PAS, PAD, cohorte)
+
+# ------------------------------------------------------------
+
+# 7.2) Number of unique individuals per age group (overall)
+
+# ------------------------------------------------------------
+
+res_age_group_data <- age_group_data %>%
+group_by(age_group) %>%
+summarise(n_individuos = n_distinct(id_CORDELIA), .groups = "drop")
+
+openxlsx::write.xlsx(
+res_age_group_data,
+file = file.path(export_path, "number_individuals_per_age_group.xlsx")
+)
+
+# ------------------------------------------------------------
+
+# 7.3) Counts per cohort x age_group (1 row per person-cohort-age_group)
+
+# ------------------------------------------------------------
+
+counts_ever <- age_group_data %>%
+filter(!is.na(age_group), !is.na(cohorte)) %>%
+distinct(id_CORDELIA, cohorte, age_group) %>%        # 1 fila por persona-cohorte-franja
+count(cohorte, age_group, name = "n_individuos")
+
+openxlsx::write.xlsx(
+counts_ever,
+file = file.path(export_path, "number_of_individuals_by_cohort_and_age_group.xlsx")
+)
+
+# ------------------------------------------------------------
+
+# 7.4) Total unique individuals (overall)
+
+# ------------------------------------------------------------
+
+counts_id <- age_group_data %>%
+filter(!is.na(age_group), !is.na(cohorte)) %>%
+distinct(id_CORDELIA) %>%
+count(name = "n_individuos")
+
+openxlsx::write.xlsx(
+counts_id,
+file = file.path(export_path, "number_of_individuals_total.xlsx")
+)
+
+# ------------------------------------------------------------
+
+# 7.5) (As in original code) Count the number of unique individuals per age group
+
+# ------------------------------------------------------------
+
+x1 <- dat2 %>%
+dplyr::mutate(age_group = cut(age, breaks = seq(30, 90, by = 10), right = FALSE)) %>%
+dplyr::count(id_CORDELIA, age_group) %>%   # Count number of records per person in each age group
+dplyr::arrange(id_CORDELIA, age_group)
+
+# Export frequency table of age groups
+
+openxlsx::write.xlsx(
+as.data.frame(table(x1$age_group)),
+file = file.path(export_path, "number_individuals_prova.xlsx")
+)
+
+# ------------------------------------------------------------
+
+# 7.6) Count the number of PAS,PAD measurements per age group
+
+# ------------------------------------------------------------
+
+x2 <- dat2 %>%
+dplyr::filter(age >= 20 & age <= 100) %>%
+dplyr::mutate(age_group = cut(age, breaks = seq(20, 100, by = 10), right = FALSE)) %>%
+dplyr::count(PAS,PAD, age_group) %>%                             # Count number of PAS,PAD entries per group
+dplyr::arrange(PAS,PAD, age_group)
+
+# Export results to CSV
+
+write.csv2(
+as.data.frame(table(x2$age_group)),
+file = file.path(export_path, "PAS_PAD_measures_per_age.csv")
+)
+
+# ------------------------------------------------------------
+
+# 7.7) Median and IQR of number of measurements per individual and cohort
+
+# ------------------------------------------------------------
+
+x3 <- dat2 %>%
+mutate(age_group = cut(age, breaks = seq(30, 90, by = 10), right = FALSE)) %>%  # Define age groups
+select(id_CORDELIA, cohorte, data, PAS,PAD, act_fis) %>%                            # Select relevant columns
+group_by(cohorte, id_CORDELIA) %>%                                              # Group by cohort and individual
+summarise(n_medidas = n(), .groups = "drop") %>%                                # Count measurements per individual
+group_by(cohorte) %>%                                                          # Group again by cohort
+summarise(
+median_individuo = median(n_medidas, na.rm = TRUE),
+iqr_individuo    = IQR(n_medidas, na.rm = TRUE),
+.groups = "drop"
+)
+
+write.csv2(
+x3,
+file = file.path(export_path, "measures_per_cohort.csv")
+)
+
+# ------------------------------------------------------------
+
+# 7.8) Activity quartiles within cohort (act_fis_qt) + relocate
+
+# ------------------------------------------------------------
+
+dat2 <- dat2 %>%
+  group_by(cohorte) %>%
+  mutate(
+    act_fis_qt = ntile(act_fis, 4)
+  ) %>%
+  ungroup()
+
+dat2 <- dat2 %>% relocate(act_fis_qt, .after = act_fis)
+
+# ------------------------------------------------------------
+
+# 7.9) Numeric descriptives by cohort x quartile
+
+# ------------------------------------------------------------
+
+desc_act_fis_qt <- dat2 %>%
+group_by(cohorte, act_fis_qt) %>%
+summarise(
+n         = sum(!is.na(act_fis)),
+n_zeros   = sum(act_fis == 0, na.rm = TRUE),
+pct_zeros = 100 * n_zeros / n,
+mean      = mean(act_fis, na.rm = TRUE),
+sd        = sd(act_fis, na.rm = TRUE),
+median    = median(act_fis, na.rm = TRUE),
+q25       = quantile(act_fis, 0.25, na.rm = TRUE, names = FALSE),
+q75       = quantile(act_fis, 0.75, na.rm = TRUE, names = FALSE),
+min       = min(act_fis, na.rm = TRUE),
+max       = max(act_fis, na.rm = TRUE),
+.groups   = "drop"
+)
+
+openxlsx::write.xlsx(
+desc_act_fis_qt,
+file = file.path(export_path, "desc_act_fis_by_cohort_quartile.xlsx")
+)
+
+# ------------------------------------------------------------
+
+# 7.10) Quartile cutpoints per cohort (Q0/Q25/Q50/Q75/Q100)
+
+# ------------------------------------------------------------
+
+qt_cutpoints <- dat2 %>%
+group_by(cohorte) %>%
+summarise(
+q0  = quantile(act_fis, 0.00, na.rm = TRUE, names = FALSE),
+q25 = quantile(act_fis, 0.25, na.rm = TRUE, names = FALSE),
+q50 = quantile(act_fis, 0.50, na.rm = TRUE, names = FALSE),
+q75 = quantile(act_fis, 0.75, na.rm = TRUE, names = FALSE),
+q100= quantile(act_fis, 1.00, na.rm = TRUE, names = FALSE),
+.groups = "drop"
+)
+
+openxlsx::write.xlsx(
+qt_cutpoints,
+file = file.path(export_path, "act_fis_quartile_cutpoints_by_cohort.xlsx")
+)
+
+# ------------------------------------------------------------
+
+# 7.11) Plots to compare quartiles across cohorts
+
+# ------------------------------------------------------------
+
+# 7.11a) Boxplot of act_fis by cohort, stratified by quartile
+
+p_box_qt <- ggplot(dat2, aes(x = cohorte, y = act_fis, group = interaction(cohorte, act_fis_qt))) +
+geom_boxplot() +
+facet_wrap(~act_fis_qt, scales = "free_y") +
+labs(x = "Cohorte", y = "act_fis", title = "act_fis por cohorte, estratificado por cuartil (ntile dentro de cohorte)")
+
+# 7.11b) Density plot (log1p helps with skewness)
+
+p_dens_qt <- ggplot(dat2, aes(x = log1p(act_fis))) +
+geom_density() +
+facet_grid(act_fis_qt ~ cohorte, scales = "free_y") +
+labs(x = "log1p(act_fis)", y = "Densidad", title = "Distribución de act_fis por cohorte y cuartil")
+
+
+p_dens_qt2 <- ggplot(dat2, aes(x = act_fis)) +
+geom_density() +
+facet_grid(act_fis_qt ~ cohorte, scales = "free_y") +
+labs(x = "log1p(act_fis)", y = "Densidad", title = "Distribución de act_fis por cohorte y cuartil")
+
+ggsave(file.path(export_path, "plot_act_fis_box_by_cohort_quartile.png"), plot = p_box_qt, width = 12, height = 7, dpi = 300)
+ggsave(file.path(export_path, "plot_act_fis_density_log1p_by_cohort_quartile.png"), plot = p_dens_qt, width = 14, height = 10, dpi = 300)
+ggsave(file.path(export_path, "plot_act_fis_density_cohort_quartile.png"), plot = p_dens_qt2, width = 14, height = 10, dpi = 300)
+
+
+# ------------------------------------------------------------
+
+# 7.12) (Optional) one Excel with multiple tabs (age + quartiles summaries)
+
+# ------------------------------------------------------------
+
+openxlsx::write.xlsx(
+list(
+res_age_group_data = res_age_group_data,
+counts_ever        = counts_ever,
+counts_id          = counts_id,
+measures_per_cohort= x3,
+qt_cutpoints       = qt_cutpoints,
+desc_act_fis_qt    = desc_act_fis_qt
+),
+file = file.path(export_path, "descriptiva_age_groups_and_act_fis_quartiles.xlsx")
+)
+
+
+
+```
