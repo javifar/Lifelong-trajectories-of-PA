@@ -51,12 +51,12 @@ conflicted::conflicts_prefer(survival::coxph)
 
 ```{r}
 
-source("C:/Users/javie/Documents/Estadística/Estadística aplicada con R/Scripts/Rutinas R Álvaro/subset2.r")
-source("C:/Users/javie/Documents/Estadística/Estadística aplicada con R/Scripts/Rutinas R Álvaro/merge2.r", encoding = "latin1")
+#source("C:/Users/javie/Documents/Estadística/Estadística aplicada con R/Scripts/Rutinas R Álvaro/subset2.r")
+#source("C:/Users/javie/Documents/Estadística/Estadística aplicada con R/Scripts/Rutinas R Álvaro/merge2.r", encoding = "latin1")
 
 
-#source("G:/Otros ordenadores/PC1/Estadística & Bioinf/Estadística aplicada con R/Scripts/Rutinas R Álvaro/subset2.r")
-#source("G:/Otros ordenadores/PC1/Estadística & Bioinf/Estadística aplicada con R/Scripts/Rutinas R Álvaro/merge2.r", encoding = "latin1")
+source("G:/Otros ordenadores/PC1/Estadística & Bioinf/Estadística aplicada con R/Scripts/Rutinas R Álvaro/subset2.r")
+source("G:/Otros ordenadores/PC1/Estadística & Bioinf/Estadística aplicada con R/Scripts/Rutinas R Álvaro/merge2.r", encoding = "latin1")
 
 #source("/scratch/lab_jmarrugat/shared_data/08_miRNA/merge2.r", encoding = "latin1")
 #source("/scratch/lab_jmarrugat/shared_data/08_miRNA/subset2.r")
@@ -214,8 +214,22 @@ Load raw datasets (e.g., CSV), clean variables, handle missing values.
 
 ```{r}
 # Cargamos la base ya preparada y dejamos nombres simples para PA, IMC y tratamiento.
-# dat <- readRDS("G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PA_database_mvpa.rds")
-dat <- readRDS("C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Data/PA_database_mvpa.rds")
+pa_data_candidates <- c(
+  "C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Data/PA_database_mvpa.rds",
+  "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PA_database_mvpa.rds"
+)
+pa_data_file <- pa_data_candidates[file.exists(pa_data_candidates)][1]
+if (is.na(pa_data_file)) {
+  stop("PA_database_mvpa.rds was not found in any configured local path.")
+}
+dat <- readRDS(pa_data_file)
+
+# IMC continuo: conservar los valores, no los codigos internos de un factor.
+stopifnot("IMC" %in% names(dat))
+imc_numeric <- as.numeric(as.character(dat$IMC))
+stopifnot(!any(!is.na(dat$IMC) & is.na(imc_numeric)))
+dat$IMC <- imc_numeric
+rm(imc_numeric)
 
 dat <- dat %>%
   dplyr::rename(
@@ -238,7 +252,7 @@ dat <- dat %>%
   )
 
 # pa_root_results <- "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados"
-pa_root_results <- "C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Resultados"
+pa_root_results <- file.path(dirname(dirname(pa_data_file)), "Resultados")
 pa_ltpa_dir   <- file.path(pa_root_results, "PA", "Self-reported LTPA")
 
 
@@ -250,7 +264,7 @@ This script only produces intra-individual PA plots. Data cleaning, QC and model
 
 ##3.4 Control intraindividuo
 
-```{r}
+```{r, eval=FALSE}
 
 dat2 <- dat %>%
   dplyr::filter(!is.na(pas) | !is.na(pad)) %>%
@@ -346,16 +360,92 @@ if (!nrow(outlier_candidates)) {
 
 analysis_grid <- seq(30, 90, by = 1)
 tab_grid <- seq(30, 90, by = 10)
-group_levels <- c("Q1", "Q2", "Q3", "Q4")
-group_colors <- c("Q1" = "#969696", "Q2" = "#377eb8", "Q3" = "#4daf4a", "Q4" = "#e41a1c")
+group_levels <- c("G1", "G2")
+group_colors <- c("G1" = "#969696", "G2" = "#4daf4a")
+group_labels <- c(
+  "G1" = "Below median (Q1-Q2)",
+  "G2" = "Above median (Q3-Q4)"
+)
 z <- qnorm(0.975)
 
-safe_lr_p <- function(model_a, model_b) {
-  pval_guapa(tryCatch(lmtest::lrtest(model_a, model_b)[2, 5], error = function(e) NA_real_))
+lr_lme_ml <- function(model_reduced, model_full, test_id, hypothesis, expected_df) {
+  if (!inherits(model_reduced, "lme") || !inherits(model_full, "lme")) {
+    stop("Los LR requieren dos objetos nlme::lme.")
+  }
+  if (!identical(model_reduced$method, "ML") || !identical(model_full$method, "ML")) {
+    stop("Los LR con efectos fijos distintos deben usar modelos ajustados mediante ML.")
+  }
+
+  n_reduced <- stats::nobs(model_reduced)
+  n_full <- stats::nobs(model_full)
+  if (!identical(as.integer(n_reduced), as.integer(n_full))) {
+    stop("Los modelos del LR no usan el mismo numero de observaciones.")
+  }
+
+  random_reduced <- paste(deparse(model_reduced$call$random), collapse = " ")
+  random_full <- paste(deparse(model_full$call$random), collapse = " ")
+  correlation_reduced <- paste(deparse(model_reduced$call$correlation), collapse = " ")
+  correlation_full <- paste(deparse(model_full$call$correlation), collapse = " ")
+  if (!identical(random_reduced, random_full)) {
+    stop("Los modelos del LR no comparten la misma estructura aleatoria.")
+  }
+  if (!identical(correlation_reduced, correlation_full)) {
+    stop("Los modelos del LR no comparten la misma estructura de correlacion.")
+  }
+
+  ll_reduced <- stats::logLik(model_reduced)
+  ll_full <- stats::logLik(model_full)
+  df_reduced <- attr(ll_reduced, "df")
+  df_full <- attr(ll_full, "df")
+  delta_df <- df_full - df_reduced
+  if (!identical(as.integer(delta_df), as.integer(expected_df))) {
+    stop("Diferencia de grados de libertad inesperada en ", test_id,
+         ": ", delta_df, " (esperada: ", expected_df, ").")
+  }
+
+  lr_table <- stats::anova(model_reduced, model_full, test = TRUE)
+  lr_statistic <- as.numeric(lr_table[2, "L.Ratio"])
+  p_value <- as.numeric(lr_table[2, "p-value"])
+
+  data.frame(
+    test_id = test_id,
+    hypothesis = hypothesis,
+    reduced_model = paste(deparse(stats::formula(model_reduced)), collapse = " "),
+    full_model = paste(deparse(stats::formula(model_full)), collapse = " "),
+    method = "ML",
+    n_reduced = as.integer(n_reduced),
+    n_full = as.integer(n_full),
+    logLik_reduced = as.numeric(ll_reduced),
+    logLik_full = as.numeric(ll_full),
+    df_reduced = as.integer(df_reduced),
+    df_full = as.integer(df_full),
+    delta_df = as.integer(delta_df),
+    LR = lr_statistic,
+    p_value = p_value,
+    random_effects = random_full,
+    correlation = correlation_full,
+    valid = is.finite(lr_statistic) && is.finite(p_value),
+    stringsAsFactors = FALSE
+  )
+}
+
+lr_pvalue_label <- function(lr_result) {
+  pval_guapa(lr_result$p_value[[1]])
 }
 
 safe_ci <- function(model, idx) {
   tryCatch(stats::confint(model)[idx, ], error = function(e) c(NA_real_, NA_real_))
+}
+
+# Devuelve una fila por cada grupo no referente. En el analisis binario queda
+# un unico contraste G2 frente a G1 con beta e intervalo de confianza. #local - Javi
+contrast_block <- function(model) {
+  coefficient_index <- seq.int(2L, length(group_levels))
+  t(vapply(
+    coefficient_index,
+    function(idx) c(stats::coef(model)[idx], safe_ci(model, idx)),
+    numeric(3)
+  ))
 }
 
 tag_outcome_table <- function(df, outcome_short) {
@@ -386,8 +476,8 @@ dat_model <- dat %>%
   dplyr::filter(!is.na(act_fis), !is.na(cohorte)) %>%
   group_by(cohorte) %>% 
   dplyr::mutate(
-    af_cat = dplyr::ntile(act_fis, 4),
-    af_cat = factor(af_cat, levels = 1:4, labels = group_levels)
+    af_quartile = dplyr::ntile(act_fis, 4),
+    af_cat = factor(ifelse(af_quartile <= 2L, "G1", "G2"), levels = group_levels)
   )
 
 pas_spec <- tibble::tibble(
@@ -406,10 +496,12 @@ pad_spec <- tibble::tibble(
   forest_label = "Inter-group diff., PAD (mmHg)"
 )
 
-mod_lin_formula <- variable ~ seg * group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses 
-mod_par_formula <- variable ~ splines::bs(seg, df = 4) + group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses 
-mod_gam_formula <- variable ~ splines::bs(seg, df = 4) * group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses 
-mod_gam2_formula <- variable ~ splines::bs(seg, df = 4) * group * sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses 
+mod_lin_formula <- variable ~ seg * group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC
+mod_par_formula <- variable ~ splines::bs(seg, df = 4) + group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC
+mod_gam_formula <- variable ~ splines::bs(seg, df = 4) * group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC
+mod_gam2_formula <- variable ~ splines::bs(seg, df = 4) * group * sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC
+mod_gam2_sex_effect_reduced_formula <- variable ~ splines::bs(seg, df = 4) * group + splines::bs(seg, df = 4) * sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC
+mod_gam2_threeway_reduced_formula <- variable ~ splines::bs(seg, df = 4) * group + splines::bs(seg, df = 4) * sexo + group * sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC
 
 outcome_results <- list()
 
@@ -418,6 +510,8 @@ mod_lin_formula_nohta  <- update(mod_lin_formula,  . ~ . - hta_tto)
 mod_par_formula_nohta  <- update(mod_par_formula,  . ~ . - hta_tto)
 mod_gam_formula_nohta  <- update(mod_gam_formula,  . ~ . - hta_tto)
 mod_gam2_formula_nohta <- update(mod_gam2_formula, . ~ . - hta_tto)
+mod_gam2_sex_effect_reduced_formula_nohta <- update(mod_gam2_sex_effect_reduced_formula, . ~ . - hta_tto)
+mod_gam2_threeway_reduced_formula_nohta <- update(mod_gam2_threeway_reduced_formula, . ~ . - hta_tto)
 outcome_results_nohta <- list()
 
 
@@ -430,6 +524,7 @@ pas_dat <- dat_model %>%
     fecha = as.Date(data),
     sexo = as.factor(sexo),
     group = factor(af_cat, levels = group_levels),
+    IMC = as.numeric(IMC),
     seg = as.numeric(age),
     fumador = as.factor(fumador),
     diabetes = as.factor(diabetes),
@@ -452,7 +547,7 @@ pas_dat <- dat_model %>%
 pas_mod_lin <- nlme::lme(
   mod_lin_formula,
   random = ~1 | id2,
-  correlation = nlme::corCAR1(form = ~1 | id2), 
+  correlation = nlme::corCAR1(form = ~seg | id2), 
   control = nlme::lmeControl(opt = "nlminb", returnObject = TRUE, msMaxIter = 100),
   data = pas_dat,
   method = "REML",
@@ -530,19 +625,126 @@ pas_mod_gam2_nohta <- nlme::lme(
   na.action = na.exclude
 )
 
+# Modelos auxiliares ML usados exclusivamente para los likelihood-ratio tests.
+# Los modelos REML anteriores siguen siendo los modelos finales para estimaciones,
+# predicciones, intervalos de confianza y figuras.
+pas_mod_lin_ml <- update(pas_mod_lin, method = "ML")
+pas_mod_par_ml <- update(pas_mod_par, method = "ML")
+pas_mod_gam_ml <- update(pas_mod_gam, method = "ML")
+pas_mod_gam2_ml <- update(pas_mod_gam2, method = "ML")
+pas_mod_gam2_sex_effect_reduced_ml <- update(
+  pas_mod_gam2,
+  fixed = mod_gam2_sex_effect_reduced_formula,
+  method = "ML"
+)
+pas_mod_gam2_threeway_reduced_ml <- update(
+  pas_mod_gam2,
+  fixed = mod_gam2_threeway_reduced_formula,
+  method = "ML"
+)
+
+pas_lr_group_trajectory <- lr_lme_ml(
+  pas_mod_par_ml, pas_mod_gam_ml,
+  test_id = "group_age_trajectory",
+  hypothesis = "Group-specific age trajectories",
+  expected_df = 4L
+)
+pas_lr_nonlinearity <- lr_lme_ml(
+  pas_mod_lin_ml, pas_mod_gam_ml,
+  test_id = "nonlinearity",
+  hypothesis = "Non-linearity of group-specific age trajectories",
+  expected_df = 6L
+)
+pas_lr_sex_effect <- lr_lme_ml(
+  pas_mod_gam2_sex_effect_reduced_ml, pas_mod_gam2_ml,
+  test_id = "sex_effect_modification",
+  hypothesis = "Group-by-sex terms plus age-by-group-by-sex interaction",
+  expected_df = 5L
+)
+pas_lr_threeway <- lr_lme_ml(
+  pas_mod_gam2_threeway_reduced_ml, pas_mod_gam2_ml,
+  test_id = "age_group_sex_interaction",
+  hypothesis = "Age-by-group-by-sex interaction",
+  expected_df = 4L
+)
+pas_lr_tests <- dplyr::bind_rows(
+  pas_lr_group_trajectory,
+  pas_lr_nonlinearity,
+  pas_lr_sex_effect,
+  pas_lr_threeway
+)
+
+rm(
+  pas_mod_lin_ml, pas_mod_par_ml, pas_mod_gam_ml, pas_mod_gam2_ml,
+  pas_mod_gam2_sex_effect_reduced_ml, pas_mod_gam2_threeway_reduced_ml
+)
+gc(verbose = FALSE)
+
+pas_mod_lin_nohta_ml <- update(pas_mod_lin_nohta, method = "ML")
+pas_mod_par_nohta_ml <- update(pas_mod_par_nohta, method = "ML")
+pas_mod_gam_nohta_ml <- update(pas_mod_gam_nohta, method = "ML")
+pas_mod_gam2_nohta_ml <- update(pas_mod_gam2_nohta, method = "ML")
+pas_mod_gam2_sex_effect_reduced_nohta_ml <- update(
+  pas_mod_gam2_nohta,
+  fixed = mod_gam2_sex_effect_reduced_formula_nohta,
+  method = "ML"
+)
+pas_mod_gam2_threeway_reduced_nohta_ml <- update(
+  pas_mod_gam2_nohta,
+  fixed = mod_gam2_threeway_reduced_formula_nohta,
+  method = "ML"
+)
+
+pas_lr_group_trajectory_nohta <- lr_lme_ml(
+  pas_mod_par_nohta_ml, pas_mod_gam_nohta_ml,
+  test_id = "group_age_trajectory",
+  hypothesis = "Group-specific age trajectories (without HTA_TTO)",
+  expected_df = 4L
+)
+pas_lr_nonlinearity_nohta <- lr_lme_ml(
+  pas_mod_lin_nohta_ml, pas_mod_gam_nohta_ml,
+  test_id = "nonlinearity",
+  hypothesis = "Non-linearity of group-specific age trajectories (without HTA_TTO)",
+  expected_df = 6L
+)
+pas_lr_sex_effect_nohta <- lr_lme_ml(
+  pas_mod_gam2_sex_effect_reduced_nohta_ml, pas_mod_gam2_nohta_ml,
+  test_id = "sex_effect_modification",
+  hypothesis = "Group-by-sex terms plus age-by-group-by-sex interaction (without HTA_TTO)",
+  expected_df = 5L
+)
+pas_lr_threeway_nohta <- lr_lme_ml(
+  pas_mod_gam2_threeway_reduced_nohta_ml, pas_mod_gam2_nohta_ml,
+  test_id = "age_group_sex_interaction",
+  hypothesis = "Age-by-group-by-sex interaction (without HTA_TTO)",
+  expected_df = 4L
+)
+pas_lr_tests_nohta <- dplyr::bind_rows(
+  pas_lr_group_trajectory_nohta,
+  pas_lr_nonlinearity_nohta,
+  pas_lr_sex_effect_nohta,
+  pas_lr_threeway_nohta
+)
+
+rm(
+  pas_mod_lin_nohta_ml, pas_mod_par_nohta_ml, pas_mod_gam_nohta_ml, pas_mod_gam2_nohta_ml,
+  pas_mod_gam2_sex_effect_reduced_nohta_ml, pas_mod_gam2_threeway_reduced_nohta_ml
+)
+gc(verbose = FALSE)
+
 pas_ttab <- as.data.frame(summary(pas_mod_gam)$tTable) %>%
   tibble::rownames_to_column(var = "Parameter")
 
 pas_pvalues <- pas_ttab %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pas_pvalues_gam <- rbind(
   pas_pvalues,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam)", p_values = safe_lr_p(pas_mod_par, pas_mod_gam)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam)", p_values = safe_lr_p(pas_mod_lin, pas_mod_gam))
+  data.frame(Parameter = "LR test: Group-specific age trajectory (mod_par vs mod_gam; ML)", p_values = lr_pvalue_label(pas_lr_group_trajectory)),
+  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam; ML)", p_values = lr_pvalue_label(pas_lr_nonlinearity))
 )
 
 pas_ttab2 <- as.data.frame(summary(pas_mod_gam2)$tTable) %>%
@@ -550,15 +752,14 @@ pas_ttab2 <- as.data.frame(summary(pas_mod_gam2)$tTable) %>%
 
 pas_pvalues2 <- pas_ttab2 %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pas_pvalues_gam2 <- rbind(
   pas_pvalues2,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam2)", p_values = safe_lr_p(pas_mod_par, pas_mod_gam2)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam2)", p_values = safe_lr_p(pas_mod_lin, pas_mod_gam2)),
-  data.frame(Parameter = "LR test: Interaction with sex (mod_gam vs mod_gam2)", p_values = safe_lr_p(pas_mod_gam, pas_mod_gam2))
+  data.frame(Parameter = "LR test: Exposure effect modification by sex (5 df; ML)", p_values = lr_pvalue_label(pas_lr_sex_effect)),
+  data.frame(Parameter = "LR test: Age-group-sex interaction (4 df; ML)", p_values = lr_pvalue_label(pas_lr_threeway))
 )
 
 pas_ttab_nohta <- as.data.frame(summary(pas_mod_gam_nohta)$tTable) %>%
@@ -566,14 +767,14 @@ pas_ttab_nohta <- as.data.frame(summary(pas_mod_gam_nohta)$tTable) %>%
 
 pas_pvalues_nohta <- pas_ttab_nohta %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pas_pvalues_gam_nohta <- rbind(
   pas_pvalues_nohta,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam)", p_values = safe_lr_p(pas_mod_par_nohta, pas_mod_gam_nohta)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam)", p_values = safe_lr_p(pas_mod_lin_nohta, pas_mod_gam_nohta))
+  data.frame(Parameter = "LR test: Group-specific age trajectory (mod_par vs mod_gam; ML)", p_values = lr_pvalue_label(pas_lr_group_trajectory_nohta)),
+  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam; ML)", p_values = lr_pvalue_label(pas_lr_nonlinearity_nohta))
 )
 
 pas_ttab2_nohta <- as.data.frame(summary(pas_mod_gam2_nohta)$tTable) %>%
@@ -581,15 +782,14 @@ pas_ttab2_nohta <- as.data.frame(summary(pas_mod_gam2_nohta)$tTable) %>%
 
 pas_pvalues2_nohta <- pas_ttab2_nohta %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pas_pvalues_gam2_nohta <- rbind(
   pas_pvalues2_nohta,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam2)", p_values = safe_lr_p(pas_mod_par_nohta, pas_mod_gam2_nohta)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam2)", p_values = safe_lr_p(pas_mod_lin_nohta, pas_mod_gam2_nohta)),
-  data.frame(Parameter = "LR test: Interaction with sex (mod_gam vs mod_gam2)", p_values = safe_lr_p(pas_mod_gam_nohta, pas_mod_gam2_nohta))
+  data.frame(Parameter = "LR test: Exposure effect modification by sex (5 df; ML)", p_values = lr_pvalue_label(pas_lr_sex_effect_nohta)),
+  data.frame(Parameter = "LR test: Age-group-sex interaction (4 df; ML)", p_values = lr_pvalue_label(pas_lr_threeway_nohta))
 )
 
 
@@ -599,6 +799,7 @@ pas_pred_covars <- pas_dat %>%
   dplyr::group_by(id2) %>%
   dplyr::summarise(
     group_ok = dplyr::first(group),
+    IMC = dplyr::first(IMC),
     sexo = dplyr::first(sexo),
     fumador = dplyr::first(fumador),
     diabetes = dplyr::first(diabetes),
@@ -646,7 +847,7 @@ pas_curve <- pas_gam_predict %>%
   dplyr::mutate(
     lo = fit - z * se,
     hi = fit + z * se,
-    group_id = dplyr::recode(as.character(group), "Q1" = "group0", "Q2" = "group1", "Q3" = "group2", "Q4" = "group3")
+    group_id = dplyr::recode(as.character(group), "G1" = "group0", "G2" = "group1")
   )
 
 pas_plot_data <- pas_curve %>%
@@ -662,7 +863,7 @@ pas_params_splines <- pas_curve %>%
   dplyr::arrange(group, seg) %>%
   dplyr::group_by(group) %>%
   dplyr::summarise(
-    grupo = dplyr::recode(as.character(dplyr::first(group)), "Q1" = 0L, "Q2" = 1L, "Q3" = 2L, "Q4" = 3L),
+    grupo = dplyr::recode(as.character(dplyr::first(group)), "G1" = 0L, "G2" = 1L),
     fit_30 = fit[seg == 30][1],
     fit_60 = fit[seg == 60][1],
     fit_70 = fit[seg == 70][1],
@@ -700,16 +901,16 @@ pas_mod_70 <- stats::lm(fit_70 ~ group, data = pas_gam_predictx)
 pas_mod_80 <- stats::lm(fit_80 ~ group, data = pas_gam_predictx)
 pas_mod_90 <- stats::lm(fit_90 ~ group, data = pas_gam_predictx)
 
-pas_block_30 <- rbind(c(coef(pas_mod_30)[2], safe_ci(pas_mod_30, 2)), c(coef(pas_mod_30)[3], safe_ci(pas_mod_30, 3)), c(coef(pas_mod_30)[4], safe_ci(pas_mod_30, 4)))
-pas_block_40 <- rbind(c(coef(pas_mod_40)[2], safe_ci(pas_mod_40, 2)), c(coef(pas_mod_40)[3], safe_ci(pas_mod_40, 3)), c(coef(pas_mod_40)[4], safe_ci(pas_mod_40, 4)))
-pas_block_50 <- rbind(c(coef(pas_mod_50)[2], safe_ci(pas_mod_50, 2)), c(coef(pas_mod_50)[3], safe_ci(pas_mod_50, 3)), c(coef(pas_mod_50)[4], safe_ci(pas_mod_50, 4)))
-pas_block_60 <- rbind(c(coef(pas_mod_60)[2], safe_ci(pas_mod_60, 2)), c(coef(pas_mod_60)[3], safe_ci(pas_mod_60, 3)), c(coef(pas_mod_60)[4], safe_ci(pas_mod_60, 4)))
-pas_block_70 <- rbind(c(coef(pas_mod_70)[2], safe_ci(pas_mod_70, 2)), c(coef(pas_mod_70)[3], safe_ci(pas_mod_70, 3)), c(coef(pas_mod_70)[4], safe_ci(pas_mod_70, 4)))
-pas_block_80 <- rbind(c(coef(pas_mod_80)[2], safe_ci(pas_mod_80, 2)), c(coef(pas_mod_80)[3], safe_ci(pas_mod_80, 3)), c(coef(pas_mod_80)[4], safe_ci(pas_mod_80, 4)))
-pas_block_90 <- rbind(c(coef(pas_mod_90)[2], safe_ci(pas_mod_90, 2)), c(coef(pas_mod_90)[3], safe_ci(pas_mod_90, 3)), c(coef(pas_mod_90)[4], safe_ci(pas_mod_90, 4)))
+pas_block_30 <- contrast_block(pas_mod_30)
+pas_block_40 <- contrast_block(pas_mod_40)
+pas_block_50 <- contrast_block(pas_mod_50)
+pas_block_60 <- contrast_block(pas_mod_60)
+pas_block_70 <- contrast_block(pas_mod_70)
+pas_block_80 <- contrast_block(pas_mod_80)
+pas_block_90 <- contrast_block(pas_mod_90)
 
 pas_tab_gall <- cbind(pas_block_30, pas_block_40, pas_block_50, pas_block_60, pas_block_70, pas_block_80, pas_block_90)
-rownames(pas_tab_gall) <- c("Q2 vs. Q1", "Q3 vs. Q1", "Q4 vs. Q1")
+rownames(pas_tab_gall) <- "G2 vs. G1"
 colnames(pas_tab_gall) <- c("beta30", "lo30", "hi30", "beta40", "lo40", "hi40", "beta50", "lo50", "hi50", "beta60", "lo60", "hi60", "beta70", "lo70", "hi70", "beta80", "lo80", "hi80", "beta90", "lo90", "hi90")
 
 pas_gam_predict_nohta <- pas_gam_predict %>%
@@ -726,7 +927,7 @@ pas_curve_nohta <- pas_gam_predict_nohta %>%
   dplyr::mutate(
     lo = fit - z * se,
     hi = fit + z * se,
-    group_id = dplyr::recode(as.character(group), "Q1" = "group0", "Q2" = "group1", "Q3" = "group2", "Q4" = "group3")
+    group_id = dplyr::recode(as.character(group), "G1" = "group0", "G2" = "group1")
   )
 
 pas_plot_data_nohta <- pas_curve_nohta %>%
@@ -742,7 +943,7 @@ pas_params_splines_nohta <- pas_curve_nohta %>%
   dplyr::arrange(group, seg) %>%
   dplyr::group_by(group) %>%
   dplyr::summarise(
-    grupo = dplyr::recode(as.character(dplyr::first(group)), "Q1" = 0L, "Q2" = 1L, "Q3" = 2L, "Q4" = 3L),
+    grupo = dplyr::recode(as.character(dplyr::first(group)), "G1" = 0L, "G2" = 1L),
     fit_30 = fit[seg == 30][1], fit_60 = fit[seg == 60][1], fit_70 = fit[seg == 70][1], fit_90 = fit[seg == 90][1],
     se_30 = se[seg == 30][1], se_60 = se[seg == 60][1], se_70 = se[seg == 70][1], se_90 = se[seg == 90][1],
     pendiente_30_60 = (fit[seg == 60][1] - fit[seg == 30][1]) / 30,
@@ -773,16 +974,16 @@ pas_mod_70_nohta <- stats::lm(fit_70 ~ group, data = pas_gam_predictx_nohta)
 pas_mod_80_nohta <- stats::lm(fit_80 ~ group, data = pas_gam_predictx_nohta)
 pas_mod_90_nohta <- stats::lm(fit_90 ~ group, data = pas_gam_predictx_nohta)
 
-pas_block_30_nohta <- rbind(c(coef(pas_mod_30_nohta)[2], safe_ci(pas_mod_30_nohta, 2)), c(coef(pas_mod_30_nohta)[3], safe_ci(pas_mod_30_nohta, 3)), c(coef(pas_mod_30_nohta)[4], safe_ci(pas_mod_30_nohta, 4)))
-pas_block_40_nohta <- rbind(c(coef(pas_mod_40_nohta)[2], safe_ci(pas_mod_40_nohta, 2)), c(coef(pas_mod_40_nohta)[3], safe_ci(pas_mod_40_nohta, 3)), c(coef(pas_mod_40_nohta)[4], safe_ci(pas_mod_40_nohta, 4)))
-pas_block_50_nohta <- rbind(c(coef(pas_mod_50_nohta)[2], safe_ci(pas_mod_50_nohta, 2)), c(coef(pas_mod_50_nohta)[3], safe_ci(pas_mod_50_nohta, 3)), c(coef(pas_mod_50_nohta)[4], safe_ci(pas_mod_50_nohta, 4)))
-pas_block_60_nohta <- rbind(c(coef(pas_mod_60_nohta)[2], safe_ci(pas_mod_60_nohta, 2)), c(coef(pas_mod_60_nohta)[3], safe_ci(pas_mod_60_nohta, 3)), c(coef(pas_mod_60_nohta)[4], safe_ci(pas_mod_60_nohta, 4)))
-pas_block_70_nohta <- rbind(c(coef(pas_mod_70_nohta)[2], safe_ci(pas_mod_70_nohta, 2)), c(coef(pas_mod_70_nohta)[3], safe_ci(pas_mod_70_nohta, 3)), c(coef(pas_mod_70_nohta)[4], safe_ci(pas_mod_70_nohta, 4)))
-pas_block_80_nohta <- rbind(c(coef(pas_mod_80_nohta)[2], safe_ci(pas_mod_80_nohta, 2)), c(coef(pas_mod_80_nohta)[3], safe_ci(pas_mod_80_nohta, 3)), c(coef(pas_mod_80_nohta)[4], safe_ci(pas_mod_80_nohta, 4)))
-pas_block_90_nohta <- rbind(c(coef(pas_mod_90_nohta)[2], safe_ci(pas_mod_90_nohta, 2)), c(coef(pas_mod_90_nohta)[3], safe_ci(pas_mod_90_nohta, 3)), c(coef(pas_mod_90_nohta)[4], safe_ci(pas_mod_90_nohta, 4)))
+pas_block_30_nohta <- contrast_block(pas_mod_30_nohta)
+pas_block_40_nohta <- contrast_block(pas_mod_40_nohta)
+pas_block_50_nohta <- contrast_block(pas_mod_50_nohta)
+pas_block_60_nohta <- contrast_block(pas_mod_60_nohta)
+pas_block_70_nohta <- contrast_block(pas_mod_70_nohta)
+pas_block_80_nohta <- contrast_block(pas_mod_80_nohta)
+pas_block_90_nohta <- contrast_block(pas_mod_90_nohta)
 
 pas_tab_gall_nohta <- cbind(pas_block_30_nohta, pas_block_40_nohta, pas_block_50_nohta, pas_block_60_nohta, pas_block_70_nohta, pas_block_80_nohta, pas_block_90_nohta)
-rownames(pas_tab_gall_nohta) <- c("Q2 vs. Q1", "Q3 vs. Q1", "Q4 vs. Q1")
+rownames(pas_tab_gall_nohta) <- "G2 vs. G1"
 colnames(pas_tab_gall_nohta) <- colnames(pas_tab_gall)
 
 outcome_results$PAS <- list(
@@ -794,6 +995,7 @@ outcome_results$PAS <- list(
   mod_gam2 = pas_mod_gam2,
   pvalues_gam = pas_pvalues_gam,
   pvalues_gam2 = pas_pvalues_gam2,
+  lr_tests = pas_lr_tests,
   plot_data = pas_plot_data,
   tab_gall = pas_tab_gall,
   params_splines = pas_params_splines,
@@ -809,6 +1011,7 @@ outcome_results_nohta$PAS <- list(
   mod_gam2 = pas_mod_gam2_nohta,
   pvalues_gam = pas_pvalues_gam_nohta,
   pvalues_gam2 = pas_pvalues_gam2_nohta,
+  lr_tests = pas_lr_tests_nohta,
   plot_data = pas_plot_data_nohta,
   tab_gall = pas_tab_gall_nohta,
   params_splines = pas_params_splines_nohta,
@@ -826,6 +1029,7 @@ pad_dat <- dat_model %>%
     fecha = as.Date(data),
     sexo = as.factor(sexo),
     group = factor(af_cat, levels = group_levels),
+    IMC = as.numeric(IMC),
     seg = as.numeric(age),
     fumador = as.factor(fumador),
     diabetes = as.factor(diabetes),
@@ -926,19 +1130,124 @@ pad_mod_gam2_nohta <- nlme::lme(
   na.action = na.exclude
 )
 
+# Modelos auxiliares ML usados exclusivamente para los likelihood-ratio tests.
+pad_mod_lin_ml <- update(pad_mod_lin, method = "ML")
+pad_mod_par_ml <- update(pad_mod_par, method = "ML")
+pad_mod_gam_ml <- update(pad_mod_gam, method = "ML")
+pad_mod_gam2_ml <- update(pad_mod_gam2, method = "ML")
+pad_mod_gam2_sex_effect_reduced_ml <- update(
+  pad_mod_gam2,
+  fixed = mod_gam2_sex_effect_reduced_formula,
+  method = "ML"
+)
+pad_mod_gam2_threeway_reduced_ml <- update(
+  pad_mod_gam2,
+  fixed = mod_gam2_threeway_reduced_formula,
+  method = "ML"
+)
+
+pad_lr_group_trajectory <- lr_lme_ml(
+  pad_mod_par_ml, pad_mod_gam_ml,
+  test_id = "group_age_trajectory",
+  hypothesis = "Group-specific age trajectories",
+  expected_df = 4L
+)
+pad_lr_nonlinearity <- lr_lme_ml(
+  pad_mod_lin_ml, pad_mod_gam_ml,
+  test_id = "nonlinearity",
+  hypothesis = "Non-linearity of group-specific age trajectories",
+  expected_df = 6L
+)
+pad_lr_sex_effect <- lr_lme_ml(
+  pad_mod_gam2_sex_effect_reduced_ml, pad_mod_gam2_ml,
+  test_id = "sex_effect_modification",
+  hypothesis = "Group-by-sex terms plus age-by-group-by-sex interaction",
+  expected_df = 5L
+)
+pad_lr_threeway <- lr_lme_ml(
+  pad_mod_gam2_threeway_reduced_ml, pad_mod_gam2_ml,
+  test_id = "age_group_sex_interaction",
+  hypothesis = "Age-by-group-by-sex interaction",
+  expected_df = 4L
+)
+pad_lr_tests <- dplyr::bind_rows(
+  pad_lr_group_trajectory,
+  pad_lr_nonlinearity,
+  pad_lr_sex_effect,
+  pad_lr_threeway
+)
+
+rm(
+  pad_mod_lin_ml, pad_mod_par_ml, pad_mod_gam_ml, pad_mod_gam2_ml,
+  pad_mod_gam2_sex_effect_reduced_ml, pad_mod_gam2_threeway_reduced_ml
+)
+gc(verbose = FALSE)
+
+pad_mod_lin_nohta_ml <- update(pad_mod_lin_nohta, method = "ML")
+pad_mod_par_nohta_ml <- update(pad_mod_par_nohta, method = "ML")
+pad_mod_gam_nohta_ml <- update(pad_mod_gam_nohta, method = "ML")
+pad_mod_gam2_nohta_ml <- update(pad_mod_gam2_nohta, method = "ML")
+pad_mod_gam2_sex_effect_reduced_nohta_ml <- update(
+  pad_mod_gam2_nohta,
+  fixed = mod_gam2_sex_effect_reduced_formula_nohta,
+  method = "ML"
+)
+pad_mod_gam2_threeway_reduced_nohta_ml <- update(
+  pad_mod_gam2_nohta,
+  fixed = mod_gam2_threeway_reduced_formula_nohta,
+  method = "ML"
+)
+
+pad_lr_group_trajectory_nohta <- lr_lme_ml(
+  pad_mod_par_nohta_ml, pad_mod_gam_nohta_ml,
+  test_id = "group_age_trajectory",
+  hypothesis = "Group-specific age trajectories (without HTA_TTO)",
+  expected_df = 4L
+)
+pad_lr_nonlinearity_nohta <- lr_lme_ml(
+  pad_mod_lin_nohta_ml, pad_mod_gam_nohta_ml,
+  test_id = "nonlinearity",
+  hypothesis = "Non-linearity of group-specific age trajectories (without HTA_TTO)",
+  expected_df = 6L
+)
+pad_lr_sex_effect_nohta <- lr_lme_ml(
+  pad_mod_gam2_sex_effect_reduced_nohta_ml, pad_mod_gam2_nohta_ml,
+  test_id = "sex_effect_modification",
+  hypothesis = "Group-by-sex terms plus age-by-group-by-sex interaction (without HTA_TTO)",
+  expected_df = 5L
+)
+pad_lr_threeway_nohta <- lr_lme_ml(
+  pad_mod_gam2_threeway_reduced_nohta_ml, pad_mod_gam2_nohta_ml,
+  test_id = "age_group_sex_interaction",
+  hypothesis = "Age-by-group-by-sex interaction (without HTA_TTO)",
+  expected_df = 4L
+)
+pad_lr_tests_nohta <- dplyr::bind_rows(
+  pad_lr_group_trajectory_nohta,
+  pad_lr_nonlinearity_nohta,
+  pad_lr_sex_effect_nohta,
+  pad_lr_threeway_nohta
+)
+
+rm(
+  pad_mod_lin_nohta_ml, pad_mod_par_nohta_ml, pad_mod_gam_nohta_ml, pad_mod_gam2_nohta_ml,
+  pad_mod_gam2_sex_effect_reduced_nohta_ml, pad_mod_gam2_threeway_reduced_nohta_ml
+)
+gc(verbose = FALSE)
+
 pad_ttab <- as.data.frame(summary(pad_mod_gam)$tTable) %>%
   tibble::rownames_to_column(var = "Parameter")
 
 pad_pvalues <- pad_ttab %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pad_pvalues_gam <- rbind(
   pad_pvalues,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam)", p_values = safe_lr_p(pad_mod_par, pad_mod_gam)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam)", p_values = safe_lr_p(pad_mod_lin, pad_mod_gam))
+  data.frame(Parameter = "LR test: Group-specific age trajectory (mod_par vs mod_gam; ML)", p_values = lr_pvalue_label(pad_lr_group_trajectory)),
+  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam; ML)", p_values = lr_pvalue_label(pad_lr_nonlinearity))
 )
 
 pad_ttab2 <- as.data.frame(summary(pad_mod_gam2)$tTable) %>%
@@ -946,15 +1255,14 @@ pad_ttab2 <- as.data.frame(summary(pad_mod_gam2)$tTable) %>%
 
 pad_pvalues2 <- pad_ttab2 %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pad_pvalues_gam2 <- rbind(
   pad_pvalues2,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam2)", p_values = safe_lr_p(pad_mod_par, pad_mod_gam2)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam2)", p_values = safe_lr_p(pad_mod_lin, pad_mod_gam2)),
-  data.frame(Parameter = "LR test: Interaction with sex (mod_gam vs mod_gam2)", p_values = safe_lr_p(pad_mod_gam, pad_mod_gam2))
+  data.frame(Parameter = "LR test: Exposure effect modification by sex (5 df; ML)", p_values = lr_pvalue_label(pad_lr_sex_effect)),
+  data.frame(Parameter = "LR test: Age-group-sex interaction (4 df; ML)", p_values = lr_pvalue_label(pad_lr_threeway))
 )
 
 pad_ttab_nohta <- as.data.frame(summary(pad_mod_gam_nohta)$tTable) %>%
@@ -962,14 +1270,14 @@ pad_ttab_nohta <- as.data.frame(summary(pad_mod_gam_nohta)$tTable) %>%
 
 pad_pvalues_nohta <- pad_ttab_nohta %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pad_pvalues_gam_nohta <- rbind(
   pad_pvalues_nohta,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam)", p_values = safe_lr_p(pad_mod_par_nohta, pad_mod_gam_nohta)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam)", p_values = safe_lr_p(pad_mod_lin_nohta, pad_mod_gam_nohta))
+  data.frame(Parameter = "LR test: Group-specific age trajectory (mod_par vs mod_gam; ML)", p_values = lr_pvalue_label(pad_lr_group_trajectory_nohta)),
+  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam; ML)", p_values = lr_pvalue_label(pad_lr_nonlinearity_nohta))
 )
 
 pad_ttab2_nohta <- as.data.frame(summary(pad_mod_gam2_nohta)$tTable) %>%
@@ -977,21 +1285,21 @@ pad_ttab2_nohta <- as.data.frame(summary(pad_mod_gam2_nohta)$tTable) %>%
 
 pad_pvalues2_nohta <- pad_ttab2_nohta %>%
   dplyr::select(Parameter, `p-value`) %>%
-  dplyr::filter(Parameter %in% c("groupQ2", "groupQ3", "groupQ4", "group2", "group3", "group4")) %>%
+  dplyr::filter(Parameter %in% c("groupG2", "group2")) %>%
   dplyr::mutate(p_values = pval_guapa(`p-value`)) %>%
   dplyr::select(Parameter, p_values)
 
 pad_pvalues_gam2_nohta <- rbind(
   pad_pvalues2_nohta,
-  data.frame(Parameter = "LR test: Time Effect (mod_par vs mod_gam2)", p_values = safe_lr_p(pad_mod_par_nohta, pad_mod_gam2_nohta)),
-  data.frame(Parameter = "LR test: Non-linearity (mod_lin vs mod_gam2)", p_values = safe_lr_p(pad_mod_lin_nohta, pad_mod_gam2_nohta)),
-  data.frame(Parameter = "LR test: Interaction with sex (mod_gam vs mod_gam2)", p_values = safe_lr_p(pad_mod_gam_nohta, pad_mod_gam2_nohta))
+  data.frame(Parameter = "LR test: Exposure effect modification by sex (5 df; ML)", p_values = lr_pvalue_label(pad_lr_sex_effect_nohta)),
+  data.frame(Parameter = "LR test: Age-group-sex interaction (4 df; ML)", p_values = lr_pvalue_label(pad_lr_threeway_nohta))
 )
 
 pad_pred_covars <- pad_dat %>%
   dplyr::group_by(id2) %>%
   dplyr::summarise(
     group_ok = dplyr::first(group),
+    IMC = dplyr::first(IMC),
     sexo = dplyr::first(sexo),
     fumador = dplyr::first(fumador),
     diabetes = dplyr::first(diabetes),
@@ -1039,7 +1347,7 @@ pad_curve <- pad_gam_predict %>%
   dplyr::mutate(
     lo = fit - z * se,
     hi = fit + z * se,
-    group_id = dplyr::recode(as.character(group), "Q1" = "group0", "Q2" = "group1", "Q3" = "group2", "Q4" = "group3")
+    group_id = dplyr::recode(as.character(group), "G1" = "group0", "G2" = "group1")
   )
 
 pad_plot_data <- pad_curve %>%
@@ -1055,7 +1363,7 @@ pad_params_splines <- pad_curve %>%
   dplyr::arrange(group, seg) %>%
   dplyr::group_by(group) %>%
   dplyr::summarise(
-    grupo = dplyr::recode(as.character(dplyr::first(group)), "Q1" = 0L, "Q2" = 1L, "Q3" = 2L, "Q4" = 3L),
+    grupo = dplyr::recode(as.character(dplyr::first(group)), "G1" = 0L, "G2" = 1L),
     fit_30 = fit[seg == 30][1],
     fit_60 = fit[seg == 60][1],
     fit_70 = fit[seg == 70][1],
@@ -1093,16 +1401,16 @@ pad_mod_70 <- stats::lm(fit_70 ~ group, data = pad_gam_predictx)
 pad_mod_80 <- stats::lm(fit_80 ~ group, data = pad_gam_predictx)
 pad_mod_90 <- stats::lm(fit_90 ~ group, data = pad_gam_predictx)
 
-pad_block_30 <- rbind(c(coef(pad_mod_30)[2], safe_ci(pad_mod_30, 2)), c(coef(pad_mod_30)[3], safe_ci(pad_mod_30, 3)), c(coef(pad_mod_30)[4], safe_ci(pad_mod_30, 4)))
-pad_block_40 <- rbind(c(coef(pad_mod_40)[2], safe_ci(pad_mod_40, 2)), c(coef(pad_mod_40)[3], safe_ci(pad_mod_40, 3)), c(coef(pad_mod_40)[4], safe_ci(pad_mod_40, 4)))
-pad_block_50 <- rbind(c(coef(pad_mod_50)[2], safe_ci(pad_mod_50, 2)), c(coef(pad_mod_50)[3], safe_ci(pad_mod_50, 3)), c(coef(pad_mod_50)[4], safe_ci(pad_mod_50, 4)))
-pad_block_60 <- rbind(c(coef(pad_mod_60)[2], safe_ci(pad_mod_60, 2)), c(coef(pad_mod_60)[3], safe_ci(pad_mod_60, 3)), c(coef(pad_mod_60)[4], safe_ci(pad_mod_60, 4)))
-pad_block_70 <- rbind(c(coef(pad_mod_70)[2], safe_ci(pad_mod_70, 2)), c(coef(pad_mod_70)[3], safe_ci(pad_mod_70, 3)), c(coef(pad_mod_70)[4], safe_ci(pad_mod_70, 4)))
-pad_block_80 <- rbind(c(coef(pad_mod_80)[2], safe_ci(pad_mod_80, 2)), c(coef(pad_mod_80)[3], safe_ci(pad_mod_80, 3)), c(coef(pad_mod_80)[4], safe_ci(pad_mod_80, 4)))
-pad_block_90 <- rbind(c(coef(pad_mod_90)[2], safe_ci(pad_mod_90, 2)), c(coef(pad_mod_90)[3], safe_ci(pad_mod_90, 3)), c(coef(pad_mod_90)[4], safe_ci(pad_mod_90, 4)))
+pad_block_30 <- contrast_block(pad_mod_30)
+pad_block_40 <- contrast_block(pad_mod_40)
+pad_block_50 <- contrast_block(pad_mod_50)
+pad_block_60 <- contrast_block(pad_mod_60)
+pad_block_70 <- contrast_block(pad_mod_70)
+pad_block_80 <- contrast_block(pad_mod_80)
+pad_block_90 <- contrast_block(pad_mod_90)
 
 pad_tab_gall <- cbind(pad_block_30, pad_block_40, pad_block_50, pad_block_60, pad_block_70, pad_block_80, pad_block_90)
-rownames(pad_tab_gall) <- c("Q2 vs. Q1", "Q3 vs. Q1", "Q4 vs. Q1")
+rownames(pad_tab_gall) <- "G2 vs. G1"
 colnames(pad_tab_gall) <- c("beta30", "lo30", "hi30", "beta40", "lo40", "hi40", "beta50", "lo50", "hi50", "beta60", "lo60", "hi60", "beta70", "lo70", "hi70", "beta80", "lo80", "hi80", "beta90", "lo90", "hi90")
 
 pad_gam_predict_nohta <- pad_gam_predict %>%
@@ -1119,7 +1427,7 @@ pad_curve_nohta <- pad_gam_predict_nohta %>%
   dplyr::mutate(
     lo = fit - z * se,
     hi = fit + z * se,
-    group_id = dplyr::recode(as.character(group), "Q1" = "group0", "Q2" = "group1", "Q3" = "group2", "Q4" = "group3")
+    group_id = dplyr::recode(as.character(group), "G1" = "group0", "G2" = "group1")
   )
 
 pad_plot_data_nohta <- pad_curve_nohta %>%
@@ -1131,7 +1439,7 @@ pad_params_splines_nohta <- pad_curve_nohta %>%
   dplyr::arrange(group, seg) %>%
   dplyr::group_by(group) %>%
   dplyr::summarise(
-    grupo = dplyr::recode(as.character(dplyr::first(group)), "Q1" = 0L, "Q2" = 1L, "Q3" = 2L, "Q4" = 3L),
+    grupo = dplyr::recode(as.character(dplyr::first(group)), "G1" = 0L, "G2" = 1L),
     fit_30 = fit[seg == 30][1], fit_60 = fit[seg == 60][1], fit_70 = fit[seg == 70][1], fit_90 = fit[seg == 90][1],
     se_30 = se[seg == 30][1], se_60 = se[seg == 60][1], se_70 = se[seg == 70][1], se_90 = se[seg == 90][1],
     pendiente_30_60 = (fit[seg == 60][1] - fit[seg == 30][1]) / 30,
@@ -1162,16 +1470,16 @@ pad_mod_70_nohta <- stats::lm(fit_70 ~ group, data = pad_gam_predictx_nohta)
 pad_mod_80_nohta <- stats::lm(fit_80 ~ group, data = pad_gam_predictx_nohta)
 pad_mod_90_nohta <- stats::lm(fit_90 ~ group, data = pad_gam_predictx_nohta)
 
-pad_block_30_nohta <- rbind(c(coef(pad_mod_30_nohta)[2], safe_ci(pad_mod_30_nohta, 2)), c(coef(pad_mod_30_nohta)[3], safe_ci(pad_mod_30_nohta, 3)), c(coef(pad_mod_30_nohta)[4], safe_ci(pad_mod_30_nohta, 4)))
-pad_block_40_nohta <- rbind(c(coef(pad_mod_40_nohta)[2], safe_ci(pad_mod_40_nohta, 2)), c(coef(pad_mod_40_nohta)[3], safe_ci(pad_mod_40_nohta, 3)), c(coef(pad_mod_40_nohta)[4], safe_ci(pad_mod_40_nohta, 4)))
-pad_block_50_nohta <- rbind(c(coef(pad_mod_50_nohta)[2], safe_ci(pad_mod_50_nohta, 2)), c(coef(pad_mod_50_nohta)[3], safe_ci(pad_mod_50_nohta, 3)), c(coef(pad_mod_50_nohta)[4], safe_ci(pad_mod_50_nohta, 4)))
-pad_block_60_nohta <- rbind(c(coef(pad_mod_60_nohta)[2], safe_ci(pad_mod_60_nohta, 2)), c(coef(pad_mod_60_nohta)[3], safe_ci(pad_mod_60_nohta, 3)), c(coef(pad_mod_60_nohta)[4], safe_ci(pad_mod_60_nohta, 4)))
-pad_block_70_nohta <- rbind(c(coef(pad_mod_70_nohta)[2], safe_ci(pad_mod_70_nohta, 2)), c(coef(pad_mod_70_nohta)[3], safe_ci(pad_mod_70_nohta, 3)), c(coef(pad_mod_70_nohta)[4], safe_ci(pad_mod_70_nohta, 4)))
-pad_block_80_nohta <- rbind(c(coef(pad_mod_80_nohta)[2], safe_ci(pad_mod_80_nohta, 2)), c(coef(pad_mod_80_nohta)[3], safe_ci(pad_mod_80_nohta, 3)), c(coef(pad_mod_80_nohta)[4], safe_ci(pad_mod_80_nohta, 4)))
-pad_block_90_nohta <- rbind(c(coef(pad_mod_90_nohta)[2], safe_ci(pad_mod_90_nohta, 2)), c(coef(pad_mod_90_nohta)[3], safe_ci(pad_mod_90_nohta, 3)), c(coef(pad_mod_90_nohta)[4], safe_ci(pad_mod_90_nohta, 4)))
+pad_block_30_nohta <- contrast_block(pad_mod_30_nohta)
+pad_block_40_nohta <- contrast_block(pad_mod_40_nohta)
+pad_block_50_nohta <- contrast_block(pad_mod_50_nohta)
+pad_block_60_nohta <- contrast_block(pad_mod_60_nohta)
+pad_block_70_nohta <- contrast_block(pad_mod_70_nohta)
+pad_block_80_nohta <- contrast_block(pad_mod_80_nohta)
+pad_block_90_nohta <- contrast_block(pad_mod_90_nohta)
 
 pad_tab_gall_nohta <- cbind(pad_block_30_nohta, pad_block_40_nohta, pad_block_50_nohta, pad_block_60_nohta, pad_block_70_nohta, pad_block_80_nohta, pad_block_90_nohta)
-rownames(pad_tab_gall_nohta) <- c("Q2 vs. Q1", "Q3 vs. Q1", "Q4 vs. Q1")
+rownames(pad_tab_gall_nohta) <- "G2 vs. G1"
 colnames(pad_tab_gall_nohta) <- colnames(pad_tab_gall)
 
 outcome_results$PAD <- list(
@@ -1183,6 +1491,7 @@ outcome_results$PAD <- list(
   mod_gam2 = pad_mod_gam2,
   pvalues_gam = pad_pvalues_gam,
   pvalues_gam2 = pad_pvalues_gam2,
+  lr_tests = pad_lr_tests,
   plot_data = pad_plot_data,
   tab_gall = pad_tab_gall,
   params_splines = pad_params_splines,
@@ -1199,6 +1508,7 @@ outcome_results_nohta$PAD <- list(
   mod_gam2 = pad_mod_gam2_nohta,
   pvalues_gam = pad_pvalues_gam_nohta,
   pvalues_gam2 = pad_pvalues_gam2_nohta,
+  lr_tests = pad_lr_tests_nohta,
   plot_data = pad_plot_data_nohta,
   tab_gall = pad_tab_gall_nohta,
   params_splines = pad_params_splines_nohta,
@@ -1258,6 +1568,7 @@ for (nm in names(outcome_results)) {
       sexo = dplyr::first(sexo),
       group = dplyr::first(group),
       age = dplyr::first(seg),
+      IMC = dplyr::first(IMC),
       fumador = dplyr::first(fumador),
       diabetes = dplyr::first(diabetes),
       hipercol = dplyr::first(hipercol),
@@ -1277,7 +1588,7 @@ for (nm in names(outcome_results)) {
       age_exit = pmin(age_exit, 90)
     ) %>%
     dplyr::filter(
-      stats::complete.cases(
+      stats::complete.cases(IMC, 
         group, sexo, fumador, diabetes, hipercol, hta_tto,
         cohort, ano_nac, ses, age_entry, age_exit, event
       )
@@ -1292,7 +1603,7 @@ for (nm in names(outcome_results)) {
     next
   }
 
-  ps_formula <- group ~ sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses 
+  ps_formula <- group ~ sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC
 
   wt <- weightit(
     ps_formula,
@@ -1305,7 +1616,7 @@ for (nm in names(outcome_results)) {
   xxx_surv$ipw <- wt$weights
 
   cox_age <- coxph(
-    Surv(age_entry, age_exit, event) ~ group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses,
+    Surv(age_entry, age_exit, event) ~ group + sexo + fumador + diabetes + hipercol + hta_tto + cohort + ano_nac + ses + IMC,
     data = xxx_surv,
     id = id2,
     weights = ipw,
@@ -1371,6 +1682,7 @@ for (nm in names(outcome_results)) {
   params_export <- tag_outcome_table(result_obj$params_splines, result_obj$spec$short)
   pvalues_gam_export <- tag_outcome_table(result_obj$pvalues_gam, result_obj$spec$short)
   pvalues_gam2_export <- tag_outcome_table(result_obj$pvalues_gam2, result_obj$spec$short)
+  lr_tests_export <- tag_outcome_table(result_obj$lr_tests, result_obj$spec$short)
   mod_gam_export <- tag_outcome_table(result_obj$mod_gam_summary, result_obj$spec$short)
   mod_gam2_export <- tag_outcome_table(result_obj$mod_gam2_summary, result_obj$spec$short)
 
@@ -1378,6 +1690,7 @@ for (nm in names(outcome_results)) {
   write.xlsx(params_export, file = file.path(out_dir, "params_splines.xlsx"), rowNames = FALSE)
   write.xlsx(pvalues_gam_export, file = file.path(out_dir, "pvalues_gam.xlsx"), rowNames = FALSE)
   write.xlsx(pvalues_gam2_export, file = file.path(out_dir, "pvalues_gam2.xlsx"), rowNames = FALSE)
+  write.xlsx(lr_tests_export, file = file.path(out_dir, "lr_tests.xlsx"), rowNames = FALSE)
   write.xlsx(mod_gam_export, file = file.path(out_dir, "mod_gam_summary.xlsx"), rowNames = FALSE)
   write.xlsx(mod_gam2_export, file = file.path(out_dir, "mod_gam2_summary.xlsx"), rowNames = FALSE)
 }
@@ -1401,6 +1714,7 @@ for (nm in names(outcome_results_nohta)) {
   params_export_nohta <- tag_outcome_table(result_obj$params_splines, result_obj$spec$short)
   pvalues_gam_export_nohta <- tag_outcome_table(result_obj$pvalues_gam, result_obj$spec$short)
   pvalues_gam2_export_nohta <- tag_outcome_table(result_obj$pvalues_gam2, result_obj$spec$short)
+  lr_tests_export_nohta <- tag_outcome_table(result_obj$lr_tests, result_obj$spec$short)
   mod_gam_export_nohta <- tag_outcome_table(result_obj$mod_gam_summary, result_obj$spec$short)
   mod_gam2_export_nohta <- tag_outcome_table(result_obj$mod_gam2_summary, result_obj$spec$short)
 
@@ -1408,6 +1722,7 @@ for (nm in names(outcome_results_nohta)) {
   write.xlsx(params_export_nohta, file = file.path(out_dir, "params_splines.xlsx"), rowNames = FALSE)
   write.xlsx(pvalues_gam_export_nohta, file = file.path(out_dir, "pvalues_gam.xlsx"), rowNames = FALSE)
   write.xlsx(pvalues_gam2_export_nohta, file = file.path(out_dir, "pvalues_gam2.xlsx"), rowNames = FALSE)
+  write.xlsx(lr_tests_export_nohta, file = file.path(out_dir, "lr_tests.xlsx"), rowNames = FALSE)
   write.xlsx(mod_gam_export_nohta, file = file.path(out_dir, "mod_gam_summary.xlsx"), rowNames = FALSE)
   write.xlsx(mod_gam2_export_nohta, file = file.path(out_dir, "mod_gam2_summary.xlsx"), rowNames = FALSE)
 }
@@ -1465,16 +1780,12 @@ for (nm in names(outcome_results)) {
   plot_data <- result_obj$plot_data
 
   figure <- ggplot(data = plot_data, aes(x = seg)) +
-    geom_ribbon(aes(ymin = group0_lo, ymax = group0_hi, fill = "Q1"), alpha = 0.25) +
-    geom_line(aes(y = group0_fit, color = "Q1")) +
-    geom_ribbon(aes(ymin = group1_lo, ymax = group1_hi, fill = "Q2"), alpha = 0.25) +
-    geom_line(aes(y = group1_fit, color = "Q2")) +
-    geom_ribbon(aes(ymin = group2_lo, ymax = group2_hi, fill = "Q3"), alpha = 0.25) +
-    geom_line(aes(y = group2_fit, color = "Q3")) +
-    geom_ribbon(aes(ymin = group3_lo, ymax = group3_hi, fill = "Q4"), alpha = 0.25) +
-    geom_line(aes(y = group3_fit, color = "Q4")) +
-    scale_color_manual(name = "LTPA", values = group_colors, breaks = group_levels) +
-    scale_fill_manual(name = "LTPA", values = group_colors, breaks = group_levels) +
+    geom_ribbon(aes(ymin = group0_lo, ymax = group0_hi, fill = "G1"), alpha = 0.25) +
+    geom_line(aes(y = group0_fit, color = "G1")) +
+    geom_ribbon(aes(ymin = group1_lo, ymax = group1_hi, fill = "G2"), alpha = 0.25) +
+    geom_line(aes(y = group1_fit, color = "G2")) +
+    scale_color_manual(name = "LTPA", values = group_colors, breaks = group_levels, labels = unname(group_labels[group_levels])) +
+    scale_fill_manual(name = "LTPA", values = group_colors, breaks = group_levels, labels = unname(group_labels[group_levels])) +
     theme_bw() +
     scale_x_continuous(expand = c(0, 0), breaks = seq(30, 90, by = 10)) +
     labs(x = "Age (years)", y = result_obj$spec$spline_label) +
@@ -1507,7 +1818,7 @@ for (nm in names(outcome_results)) {
   tab_gall <- as.matrix(result_obj$tab_gall)
 
   df_forest <- data.frame(
-    edad = rep(seq(30, 90, by = 10), each = 3),
+    edad = rep(seq(30, 90, by = 10), each = length(group_levels) - 1L),
     grupo = rep(rownames(tab_gall), times = 7),
     beta = round(as.vector(tab_gall[, grep("^beta", colnames(tab_gall))]), 2),
     lci = round(as.vector(tab_gall[, grep("^lo", colnames(tab_gall))]), 2),
@@ -1536,7 +1847,7 @@ for (nm in names(outcome_results)) {
     coord_flip(clip = "off") +
     scale_color_manual(
       name = "LTPA",
-      values = c("Q2 vs. Q1" = "#377eb8", "Q3 vs. Q1" = "#4daf4a", "Q4 vs. Q1" = "#e41a1c")
+      values = c("G2 vs. G1" = "#4daf4a")
     ) +
     labs(x = "Age (years)", y = result_obj$spec$forest_label) +
     theme_minimal() +
@@ -1576,7 +1887,7 @@ for (nm in names(survival_results)) {
     risk.table.col = "strata",
     palette = unname(group_colors),
     legend.title = "LTPA",
-    legend.labs = group_levels,
+    legend.labs = unname(group_labels[group_levels]),
     legend = "bottom",
     xlim = c(30, 90),
     break.x.by = 10,
@@ -1662,7 +1973,7 @@ save_three_plot_panel <- function(spline_plot, forest_plot, km_plot, output_stub
       plot.margin = margin(4, 10, 3, 5)
     )
 
-  # A aporta la leyenda Q1-Q4 compartida por A y C. #local - Javi
+  # A aporta la leyenda G1-G2 compartida por A y C. #local - Javi
   panel_c <- km_plot +
     labs(tag = "C") +
     panel_theme +
