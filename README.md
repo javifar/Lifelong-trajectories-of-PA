@@ -1,6 +1,6 @@
 # Leisure-Time Physical Activity and Lifelong Blood Pressure Trajectories
 
-This repository contains the R Markdown analysis scripts accompanying the CORDELIA study of leisure-time physical activity (LTPA), blood pressure trajectories, and the age at which systolic and diastolic blood pressure thresholds are reached. The files attached contain information about the database preprocess, and the LTPA as exposure. We have not attached each exposure script, which is almost identical to LTPA
+This repository accompanies the CORDELIA-Catalunya study of leisure-time physical activity and blood pressure trajectories. It contains the R Markdown scripts for data preprocessing and the pooled analysis of self-reported leisure-time physical activity (LTPA). The manuscript also reports analyses of moderate-to-vigorous LTPA and a cardiorespiratory fitness polygenic risk score, as well as sex-stratified analyses. The scripts for those analyses are not included in this repository.
 
 ## Study overview
 
@@ -13,18 +13,10 @@ This repository contains the R Markdown analysis scripts accompanying the CORDEL
 
 The supplied implementation estimates SBP and DBP trajectories separately and defines outcome-specific threshold events as the first recorded SBP value at or above 140 mmHg or the first recorded DBP value at or above 90 mmHg. Individuals with the corresponding threshold already present at baseline are excluded from that incidence analysis.
 
-## Main findings described in the manuscript
-
-- Higher LTPA was associated with more favorable age-related blood pressure profiles.
-- The highest LTPA group generally showed slower increases in SBP and DBP during midlife.
-- Higher LTPA was associated with a lower risk of reaching the systolic blood pressure threshold, with clearer associations among women.
-- Analyses based on a cardiorespiratory-fitness polygenic risk score did not provide convergent evidence of a causal protective association.
-
 ## Repository contents
 
 - `LTPA_both_sexes.Rmd`: pooled analysis of women and men, including spline mixed-effects models, sensitivity analyses excluding antihypertensive treatment adjustment, threshold-event survival analyses, separate figures, and multipanel figures.
-- `MR.Rmd`: mendelian randomization assumptions 
-
+- `MR.Rmd`: implements the checks used to assess the Mendelian randomization assumptions, including instrument relevance, associations with potential sources of horizontal pleiotropy, a birth-year negative control, and attenuation analyses after adjustment for estimated cardiorespiratory fitness. 
 
 
 ## Analytical framework
@@ -46,7 +38,7 @@ n = 36,364; Hanscombe et al.
 Cardiorespiratory fitness (CRF), men only – ID: ebi-a-GCST90093317.
 n = 34,419; Hanscombe et al.
 
-PRS were generated using the PRS-CS framework and incorporated into the analytical pipeline together with the LTPA and MVLTPA analyses. All analyses were conducted both in the overall sample and stratified by sex. For reproducibility purposes, this repository includes only the scripts corresponding to the general LTPA analyses, as the remaining analyses follow the same structure.
+PRS were generated using the PRS-CS framework and incorporated into the analytical pipeline together with the LTPA and MVLTPA analyses. All analyses were conducted both in the overall sample and stratified by sex. For reproducibility purposes, this repository includes only the scripts corresponding to the general LTPA analyses, as the remaining analyses follow the same analytical framework.
 
 
 ## Data availability
