@@ -29,7 +29,7 @@ The analytical scripts were copied from the working files used for the current m
 
 ## Analytical framework
 
-The trajectory models use cubic spline mixed-effects models with participant-level random effects and interactions between age and LTPA group. The pooled models adjust for sex, smoking, diabetes, hypercholesterolemia, antihypertensive treatment, cohort, birth year, and socioeconomic status. Sex-stratified models use the same covariates except sex.
+The trajectory models use cubic spline mixed-effects models with participant-level random effects and interactions between age and LTPA group. The pooled models adjust for sex, smoking, diabetes, hypercholesterolemia, body mass index (BMI), antihypertensive treatment, cohort, birth year, and socioeconomic status. Sex-stratified models use the same covariates except sex.
 
 Survival analyses use age as the time scale. Inverse probability weights are estimated from measured covariates, and weighted Kaplan-Meier curves and Cox proportional-hazards models are produced for the outcome-specific thresholds.
 
@@ -37,17 +37,8 @@ Survival analyses use age as the time scale. Inverse probability weights are est
 
 Individual-level data are **not included** in this public repository. The data contain health information and are subject to participant consent, ethics approvals, and applicable data-protection requirements. Access requests should follow the process described in the manuscript and be directed to the study principal investigator at `jmarrugat@researchmar.net`.
 
-The expected prepared input is an RDS file named `PA_database_mvpa.rds`. The scripts assume, among others, participant and visit identifiers, visit date/age, PAS, PAD, LTPA group, sex, smoking, diabetes, hypercholesterolemia, antihypertensive treatment, cohort, birth year, and socioeconomic-status variables.
+The expected prepared input is an RDS file named `PA_database_mvpa.rds`. The scripts assume, among others, participant and visit identifiers, visit date/age, PAS, PAD, LTPA group, sex, smoking, diabetes, BMI, hypercholesterolemia, antihypertensive treatment, cohort, birth year, and socioeconomic-status variables.
 
-## How to run the analyses
-
-1. Install the R packages listed in the setup section of each R Markdown file.
-2. Open the selected `.Rmd` file in RStudio or another R Markdown-compatible environment.
-3. At the beginning of the script, set the active `readRDS()` path to the prepared database and set `pa_root_results` to the desired output directory. Two example computer-specific paths are retained in each file, with one commented out.
-4. Update or comment out the two local `source()` statements for `subset2.r` and `merge2.r` if those personal helper routines are not available in the same location.
-5. Run the document from top to bottom. The pooled script should be run before interpreting pooled exports; the stratified script independently generates the male and female results.
-
-The scripts create spreadsheet outputs for model estimates and survival results, individual PNG figures for splines, forest plots, and Kaplan-Meier curves, and additional multipanel figures assembled from the three plots.
 
 ## Contact
 
