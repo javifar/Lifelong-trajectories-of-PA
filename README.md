@@ -4,11 +4,11 @@ This repository contains the R Markdown analysis scripts accompanying the CORDEL
 
 ## Study overview
 
-- **Population:** 15,504 adults in the current Results section and Table 1 (mean baseline age 53.2 years; 52.4% women).
+- **Population:** 15,504 adults in the current Results section.
 - **Cohorts:** REGICOR-ACRISC, ILERVAS, and ARTPER.
 - **Observation period:** routinely collected electronic health records from 1990 to 2024.
 - **Age range:** population-level trajectories reconstructed between 30 and 90 years.
-- **Exposure:** self-reported LTPA, classified into cohort-specific quartiles.
+- **Exposure:** self-reported LTPA stratified into 2 levels (below and above the median). Not shown but replicated in MVLTPA and CRF-PRSs.
 - **Outcomes:** systolic blood pressure (SBP/PAS) and diastolic blood pressure (DBP/PAD).
 
 The supplied implementation estimates SBP and DBP trajectories separately and defines outcome-specific threshold events as the first recorded SBP value at or above 140 mmHg or the first recorded DBP value at or above 90 mmHg. Individuals with the corresponding threshold already present at baseline are excluded from that incidence analysis.
@@ -23,15 +23,31 @@ The supplied implementation estimates SBP and DBP trajectories separately and de
 ## Repository contents
 
 - `LTPA_both_sexes.Rmd`: pooled analysis of women and men, including spline mixed-effects models, sensitivity analyses excluding antihypertensive treatment adjustment, threshold-event survival analyses, separate figures, and multipanel figures.
-- `LTPA_sex_stratified.Rmd`: the corresponding analyses run separately for men and women, including sex-specific exports and multipanel figures.
+- `MR.Rmd`: mendelian randomization assumptions 
 
-The analytical scripts were copied from the working files used for the current manuscript. The separate optimizer diagnostic file in the working directory is not included because it still represents an earlier specification that adjusted for BMI, whereas the current LTPA models do not adjust for BMI.
+
 
 ## Analytical framework
 
 The trajectory models use cubic spline mixed-effects models with participant-level random effects and interactions between age and LTPA group. The pooled models adjust for sex, smoking, diabetes, hypercholesterolemia, body mass index (BMI), antihypertensive treatment, cohort, birth year, and socioeconomic status. Sex-stratified models use the same covariates except sex.
 
 Survival analyses use age as the time scale. Inverse probability weights are estimated from measured covariates, and weighted Kaplan-Meier curves and Cox proportional-hazards models are produced for the outcome-specific thresholds.
+
+## Polygenic Risk Scores (PRS)
+
+Polygenic risk scores (PRS) were computed using PRS-CS with weights derived from publicly available genome-wide association studies (GWAS). The following GWAS summary statistics were used:
+
+Cardiorespiratory fitness (CRF), both sexes – ID: ebi-a-GCST90093316.
+n = 70,783; Hanscombe et al.
+
+Cardiorespiratory fitness (CRF), women only – ID: ebi-a-GCST90093318.
+n = 36,364; Hanscombe et al.
+
+Cardiorespiratory fitness (CRF), men only – ID: ebi-a-GCST90093317.
+n = 34,419; Hanscombe et al.
+
+PRS were generated using the PRS-CS framework and incorporated into the analytical pipeline together with the LTPA and MVLTPA analyses. All analyses were conducted both in the overall sample and stratified by sex. For reproducibility purposes, this repository includes only the scripts corresponding to the general LTPA analyses, as the remaining analyses follow the same structure.
+
 
 ## Data availability
 
