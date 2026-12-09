@@ -4,17 +4,18 @@ This repository accompanies the CORDELIA-Catalunya study of leisure-time physica
 
 ## Study overview
 
-- **Population:** 15,504 adults in the current Results section.
+- **Population:** 15,504 adults.
 - **Cohorts:** REGICOR-ACRISC, ILERVAS, and ARTPER.
 - **Observation period:** routinely collected electronic health records from 1990 to 2024.
 - **Age range:** population-level trajectories reconstructed between 30 and 90 years.
-- **Exposure:** self-reported LTPA stratified into 2 levels (below and above the median). Not shown but replicated in MVLTPA and CRF-PRSs.
+- **Exposure:** Self-reported LTPA, categorized into two groups using cohort-specific rankings. The manuscript also reports separate analyses of MVLTPA and CRF-PRS; their trajectory and time-to-event scripts are not included here.
 - **Outcomes:** systolic blood pressure (SBP/PAS) and diastolic blood pressure (DBP/PAD).
 
 The supplied implementation estimates SBP and DBP trajectories separately and defines outcome-specific threshold events as the first recorded SBP value at or above 140 mmHg or the first recorded DBP value at or above 90 mmHg. Individuals with the corresponding threshold already present at baseline are excluded from that incidence analysis.
 
 ## Repository contents
 
+- `Database preprocessing_PA.Rmd`: cleans and harmonizes the study data and saves the analysis-ready dataset as PA_database_mvpa.rds.
 - `LTPA_both_sexes.Rmd`: pooled analysis of women and men, including spline mixed-effects models, sensitivity analyses excluding antihypertensive treatment adjustment, threshold-event survival analyses, separate figures, and multipanel figures.
 - `MR.Rmd`: implements the checks used to assess the Mendelian randomization assumptions, including instrument relevance, associations with potential sources of horizontal pleiotropy, a birth-year negative control, and attenuation analyses after adjustment for estimated cardiorespiratory fitness. 
 
@@ -38,7 +39,7 @@ n = 36,364; Hanscombe et al.
 Cardiorespiratory fitness (CRF), men only – ID: ebi-a-GCST90093317.
 n = 34,419; Hanscombe et al.
 
-PRS were generated using the PRS-CS framework and incorporated into the analytical pipeline together with the LTPA and MVLTPA analyses. All analyses were conducted both in the overall sample and stratified by sex. For reproducibility purposes, this repository includes only the scripts corresponding to the general LTPA analyses, as the remaining analyses follow the same analytical framework.
+PRS were generated using the PRS-CS framework and incorporated into the analytical pipeline together with the LTPA and MVLTPA analyses. All analyses were conducted both in the overall sample and stratified by sex. This repository includes the pooled LTPA analysis and the Mendelian randomization assumption checks. The MVLTPA and CRF-PRS trajectory and time-to-event analyses followed the same general modeling approach as the pooled LTPA analysis, but used different exposure definitions, samples, or covariates. Their scripts are not included here.
 
 
 ## Data availability
