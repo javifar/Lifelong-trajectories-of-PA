@@ -1,0 +1,1298 @@
+---
+title: "MR Assumptions 2 - CRF-PRS z-score"
+output: html_document
+date: "2026-10-20"
+---
+
+
+
+# 1. Load libraries
+
+```{r, include=FALSE}
+
+library(haven)
+library(broom)
+library(tidyverse)
+library(nlme)
+library(writexl)
+library(ggthemes)
+#library(compareGroups)
+library(here)
+library(readr)
+library(tidyr)
+library(splines)
+library(lmtest)
+library(openxlsx)
+library(missForest)
+library(lubridate)
+library(DescTools)   
+library(dbscan)      
+library(ggforce)
+library(JMbayes2)
+library(JMbayes)
+library(JM)
+library(conflicted)
+library(WeightIt)
+library(cobalt)
+library(keras)
+library(survminer)
+library(ggpubr)
+library(WeightIt)
+library(cobalt)
+library(lmtest)
+library(car)
+library(AER)
+library(sensemakr)
+
+
+
+```
+
+###1.1 Standardization functions
+
+```{r, include=FALSE}
+
+
+conflict_prefer("group_by", "dplyr")
+conflict_prefer("mutate", "dplyr")
+conflict_prefer("filter", "dplyr")
+conflict_prefer("select", "dplyr")
+conflict_prefer("lag", "dplyr")
+
+# Separate sensitivity analysis using a participant-level standardized CRF-PRS.
+# PAS and PAD remain in mmHg, so coefficients are interpreted as mmHg per 1-SD
+# increment in the CRF-PRS. #local - Javi
+ruta_resultados <- file.path(
+  "G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Resultados/MR",
+  "CRF & MVLTPA",
+  "zscore"
+)
+dir.create(ruta_resultados, recursive = TRUE, showWarnings = FALSE)
+
+```
+
+# 2. Data Preparation
+### 2.1 Load raw datasets (e.g., CSV), clean variables, handle missing values.
+
+```{r, include=FALSE}
+
+# Load dataset
+
+#dat2 <- readRDS("C:/Users/javie/Documents/Beca Río Hortega/Cordelia/PA/Data/PA_database_mvpa.rds")
+
+dat2 <- readRDS("G:/Otros ordenadores/PC1/IMIM/Cordelia/PA/Data/PA_database_mvpa.rds")
+
+# IMC continuo antes de calcular CRF y ajustar los modelos.
+stopifnot("IMC" %in% names(dat2))
+imc_numeric <- as.numeric(as.character(dat2$IMC))
+stopifnot(!any(!is.na(dat2$IMC) & is.na(imc_numeric)))
+dat2$IMC <- imc_numeric
+rm(imc_numeric)
+
+
+```
+
+###2.2 Selection of variables
+
+```{r}
+
+### 2.2 Selection of variables ----
+
+# 1) Demográficas
+vars_demograficas <- c(
+  "codigo_unique", "id_CORDELIA",
+  "cohorte_name", "cohorte", "sexo",
+  "data", "fec_inc", "ano_nac", "age", "edad",
+  "centro", "origen", "est_civ",
+  "niv_cult", "ed_finest", "municip", "year",
+  "median_cat")
+
+# 2) Factores de riesgo / clínicos
+vars_riesgo <- c(
+  "PAS", "PAD", "IMC", "cintura","diabetes", "hipercol", "fumador",
+  "FC", "SCORE"
+)
+
+# 3) Actividad física
+vars_actfis <- c(
+  "act_fis", "act_fis_qt", "geaf_mod", "geaf_int", "mvltpa"
+)
+
+# 4) Genética / PCs
+vars_genetica <- c(
+  "PHENO", "CNT", "CNT2",
+  "PC1", "PC2", "PC3", "PC4", "PC5",
+  "PC6", "PC7", "PC8", "PC9", "PC10"
+)
+
+# Selección final
+dat2 <- dat2 %>%
+  select(any_of(c(
+    vars_demograficas,
+    vars_riesgo,
+    vars_actfis,
+    vars_genetica
+  )))
+
+
+### 2.3 Data cleaning and preparation steps ----
+
+# Create quartile categories for act_fis
+# act_fis as factor
+# PRS_group as factor
+
+dat2 <- dat2 %>%
+  # quartile creation
+  mutate(PRS_group = ntile(SCORE, 4)) %>%
+  # factor conversion
+  mutate(PRS_group = as.factor(PRS_group))
+
+
+
+# 1) SES variable renaming
+dat2 <- dat2 %>% dplyr::rename(ses = median_cat)
+
+
+
+# =========================================================
+# 4. MVLTPA & CRF
+# =========================================================
+# 4.1 Variables before MR ----
+
+# ---------------------------------------------------
+# mvltpa definition from REGICOR geaf_mod y geaf_int
+# ---------------------------------------------------
+
+
+dat2 <- dat2 %>%
+  dplyr::filter(!is.na(mvltpa)) %>%
+  dplyr::mutate(
+    mvltpa_groups = case_when(
+      mvltpa == 0 ~ "1",
+      mvltpa > 0 & mvltpa < 100 ~ "2",
+      mvltpa >= 100 & mvltpa < 200 ~ "3",
+      mvltpa >= 200 ~ "4"
+    )
+  )
+
+# character to factor
+dat2$mvltpa_groups_num <- as.numeric(dat2$mvltpa_groups)
+
+
+dat2 <- dat2 %>%
+  mutate(
+    crf_regicor = 103.815 -
+      (0.261 * age) -
+      (10.4 * as.numeric(sexo)) -
+      (0.163 * FC) -
+      (1.056 * IMC) +
+      (0.010 * mvltpa)
+  )
+
+# reverse transformation numeric to factor
+dat2$sexo <- as.factor(dat2$sexo)
+
+dat2 <- dat2 %>%
+    # crear cuartiles con tus nombres
+  mutate(crf_q_regicor = ntile(crf_regicor, 4)) %>%
+  # convertir a factor tal como pediste
+  mutate(crf_q_regicor = as.factor(crf_q_regicor))
+
+#cuartiles numéricos
+dat2$crf_q_regicor_num <- as.numeric(dat2$crf_q_regicor)
+  
+
+# Fumador2 variable creation (1 = current smoker, NA = otherwise)
+dat2 <- dat2 %>%
+  mutate(
+    fumador2 = case_when(
+      as.character(fumador) == "1" ~ 1,
+      as.character(fumador) %in% c("2", "3") ~ 2,
+      TRUE ~ NA_real_
+    ),
+    fumador2 = factor(fumador2, levels = c(1, 2), labels = c("1", "2"))
+  )
+
+# Convert to factor
+dat2$fumador2 <- as.factor(dat2$fumador2)
+
+
+### Baseline / longitudinal handling ----
+
+## Convert “fec_inc” to Date and select the first measurement per subject
+dat_long <- dat2
+
+dat2 <- dat2 %>%
+  # Parse the character date into a Date object
+  mutate(data_baseline = as.Date(data, format = "%Y-%m-%d")) %>%
+  # For each subject, keep only the row with the earliest fec_inc
+  group_by(codigo_unique) %>%
+  # select row swith lowest values
+  slice_min(order_by = data, n = 1, with_ties = FALSE) %>%
+  ungroup()
+
+# Standardize the continuous SCORE once, using one observation per participant.
+# The same center and SD are then applied to the longitudinal dataset so that
+# every analysis uses an identical, reproducible scale. #local - Javi
+score_center <- mean(dat2$SCORE, na.rm = TRUE)
+score_scale <- sd(dat2$SCORE, na.rm = TRUE)
+
+if (!is.finite(score_scale) || score_scale == 0) {
+  stop("SCORE cannot be standardized because its SD is zero or not finite.")
+}
+
+dat2 <- dat2 %>%
+  mutate(SCORE_z = (SCORE - score_center) / score_scale)
+
+dat_long <- dat_long %>%
+  mutate(SCORE_z = (SCORE - score_center) / score_scale)
+
+score_scaling_parameters <- tibble(
+  variable = "SCORE",
+  standardized_variable = "SCORE_z",
+  level = "participant",
+  center = score_center,
+  scale_sd = score_scale,
+  n_non_missing = sum(!is.na(dat2$SCORE)),
+  interpretation = "PA coefficient in mmHg per 1-SD increment in CRF-PRS"
+)
+
+write_xlsx(
+  score_scaling_parameters,
+  path = file.path(ruta_resultados, "Zscore_scaling_parameters.xlsx")
+)
+
+##2. Combine the data from Cordelia (dat3) to add the cardiac frequency variable
+dat2$act_fis_qt <- as.numeric(as.character(dat2$act_fis_qt))
+dat2$PRS_group_num <- as.numeric(as.character(dat2$PRS_group))
+
+dat2 <- droplevels(dat2)
+
+
+# --------------------------
+# Input definitions
+# --------------------------
+
+instruments <- c("SCORE_z", "PRS_group_num")
+exposures   <- c("mvltpa", "mvltpa_groups_num", "crf_regicor", "crf_q_regicor_num")
+pcs         <- paste0("PC", 1:10)
+data        <- dat2
+
+
+```
+
+#MR
+##4.1 Relevance test
+
+```{r, echo=FALSE}
+
+
+# --------------------------
+# Function to test relevance
+# --------------------------
+test_relevance <- function(exposure, instrument, model_type, data, conf_level = 0.95) {
+  
+  # Build RHS
+  rhs <- if (model_type == "crude") {
+    instrument
+  } else {
+    paste(c(instrument, pcs), collapse = " + ")
+  }
+  
+  # Formula
+  formula_str <- paste0(exposure, " ~ ", rhs)
+  model <- lm(as.formula(formula_str), data = data)
+  sm <- summary(model)
+  coef_table <- sm$coefficients
+  
+  # ---------------------------
+  # Identify instrument rows
+  # ---------------------------
+  rownames_ct <- rownames(coef_table)
+  inst_rows <- grep(paste0("^", instrument), rownames_ct, value = TRUE)
+  
+  if (length(inst_rows) == 0) {
+    stop(paste("Instrument not found in model:", instrument))
+  }
+  
+  # take first matching coefficient (main effect)
+  inst_row <- inst_rows[1]
+  
+  beta_inst <- coef_table[inst_row, "Estimate"]
+  se_inst   <- coef_table[inst_row, "Std. Error"]
+  p_inst    <- coef_table[inst_row, "Pr(>|t|)"]
+  
+  # ---------------------------
+  # F statistic & R2
+  # ---------------------------
+  f_stat <- sm$fstatistic
+  f_value <- unname(f_stat[1])
+  df1 <- unname(f_stat[2])
+  df2 <- unname(f_stat[3])
+  p_val_F <- pf(f_value, df1, df2, lower.tail = FALSE)
+  
+  r_squared <- sm$r.squared
+  
+  # ---------------------------
+  # CI for instrument beta
+  # ---------------------------
+  alpha <- 1 - conf_level
+  tcrit <- qt(1 - alpha/2, df = df2)
+  ci_low  <- beta_inst - tcrit * se_inst
+  ci_high <- beta_inst + tcrit * se_inst
+  
+  tibble(
+    exposure     = exposure,
+    instrument   = instrument,
+    model_type   = model_type,
+    formula      = formula_str,
+    
+    # model-wide stats
+    F_stat       = round(f_value, 2),
+    R_squared    = round(r_squared, 4),
+    p_value_F    = signif(p_val_F, 3),
+    
+    # instrument-specific stats
+    inst_coef_name = inst_row,
+    beta_inst    = round(beta_inst, 6),
+    se_inst      = round(se_inst, 6),
+    ci_low       = round(ci_low, 6),
+    ci_high      = round(ci_high, 6),
+    p_inst       = signif(p_inst, 4)
+  )
+}
+
+
+# --------------------------
+# Run all combinations
+# --------------------------
+
+# Define model types
+model_types <- c("crude", "adjusted")
+
+# Create full grid
+grid <- expand.grid(
+  exposure   = exposures,
+  instrument = instruments,
+  model_type = model_types,
+  stringsAsFactors = FALSE
+)
+
+# Run models
+mr_results <- grid %>%
+  mutate(result = pmap(list(exposure, instrument, model_type), ~ test_relevance(..1, ..2, ..3, data))) %>%
+  select(result) %>%
+  unnest(cols = result)
+
+# --------------------------
+# Show results
+# --------------------------
+print(mr_results)
+
+
+write_xlsx(mr_results, path = file.path(ruta_resultados, "Robustness.xlsx"))
+
+
+```
+
+##4.2 Pleiotropy tests
+
+```{r}
+
+
+# =========================
+# DEFINICIÓN DE VARIABLES
+# =========================
+
+instruments <- c("SCORE_z", "PRS_group_num") 
+exposures   <- c("mvltpa", "mvltpa_groups_num", "crf_regicor", "crf_q_regicor_num")
+pcs         <- paste0("PC", 1:10)
+data        <- dat2
+
+# Covariables (excluyendo fumador2 para los modelos simples)
+covariates_base <- c("sexo", "age", "ano_nac", "diabetes", "hipercol", "ses", "fumador", "IMC")
+
+# Lista para almacenar todas las fórmulas
+formulas_list <- list()
+counter <- 1
+
+# ============================================
+# 1. MODELOS UNIVARIADOS (instrumento ~ covariable)
+# ============================================
+cat("=== MODELOS UNIVARIADOS ===\n\n")
+
+for (inst in instruments) {
+  for (cov in covariates_base) {
+    formula_str <- paste(inst, "~", cov)
+    formulas_list[[counter]] <- list(
+      tipo = "univariado",
+      instrumento = inst,
+      variable_interes = cov,
+      formula = formula_str,
+      modelo_formula = as.formula(formula_str)
+    )
+    cat(formula_str, "\n")
+    counter <- counter + 1
+  }
+}
+
+# ============================================
+# 2. MODELOS CON PCs (instrumento ~ covariable + PC1...PC10)
+# ============================================
+cat("\n\n=== MODELOS CON COMPONENTES PRINCIPALES ===\n\n")
+
+pcs_string <- paste(pcs, collapse = " + ")
+
+for (inst in instruments) {
+  for (cov in covariates_base) {
+    formula_str <- paste(inst, "~", cov, "+", pcs_string)
+    formulas_list[[counter]] <- list(
+      tipo = "con_pcs",
+      instrumento = inst,
+      variable_interes = cov,
+      formula = formula_str,
+      modelo_formula = as.formula(formula_str)
+    )
+    cat(formula_str, "\n")
+    counter <- counter + 1
+  }
+}
+
+# ============================================
+# 3. MODELOS MULTIVARIADOS COMPLETOS
+# ============================================
+cat("\n\n=== MODELOS MULTIVARIADOS COMPLETOS ===\n\n")
+
+# VERSIÓN 1: Con fumador (sin fumador2)
+covariates_v1 <- c("sexo", "age", "ano_nac", "diabetes", "hipercol", "ses", "fumador", "IMC")
+
+covs_v1_string <- paste(c(covariates_v1, pcs), collapse = " + ")
+
+for (inst in instruments) {
+  formula_str <- paste(inst, "~", covs_v1_string)
+  formulas_list[[counter]] <- list(
+    tipo = "multivariado_fumador",
+    instrumento = inst,
+    variable_interes = "multiple",
+    formula = formula_str,
+    modelo_formula = as.formula(formula_str)
+  )
+  cat(formula_str, "\n\n")
+  counter <- counter + 1
+}
+
+# VERSIÓN 2: Submuestra fumadores activos (fumador == "1") -> SIN fumador2 en el ajuste
+covariates_v2 <- c("sexo", "age", "ano_nac", "diabetes", "hipercol", "ses", "IMC")   # <-- quitado fumador2
+
+covs_v2_string <- paste(c(covariates_v2, pcs), collapse = " + ")
+
+cat("--- VERSIÓN ALTERNATIVA: SOLO FUMADORES ACTIVOS (fumador==1) ---\n\n")
+
+for (inst in instruments) {
+  formula_str <- paste(inst, "~", covs_v2_string)
+  formulas_list[[counter]] <- list(
+    tipo = "multivariado_fumador2",      # lo mantenemos como etiqueta
+    instrumento = inst,
+    variable_interes = "multiple",
+    formula = paste0(formula_str, "  [subset: fumador==1]"),
+    modelo_formula = as.formula(formula_str)
+  )
+  cat(formula_str, "  (subset fumador==1)\n\n")
+  counter <- counter + 1
+}
+
+# ============================================
+# FUNCIÓN PARA AJUSTAR TODOS LOS MODELOS
+# ============================================
+ajustar_modelos <- function(formulas_list, data) {
+  resultados <- list()
+
+  for (i in seq_along(formulas_list)) {
+    tryCatch({
+      modelo <- lm(formulas_list[[i]]$modelo_formula, data = data)
+      resultados[[i]] <- list(
+        tipo = formulas_list[[i]]$tipo,
+        instrumento = formulas_list[[i]]$instrumento,
+        variable_interes = formulas_list[[i]]$variable_interes,
+        formula = formulas_list[[i]]$formula,
+        modelo = modelo,
+        summary = summary(modelo)
+      )
+    }, error = function(e) {
+      cat("Error en modelo", i, ":", formulas_list[[i]]$formula, "\n")
+      cat("Error:", e$message, "\n\n")
+      resultados[[i]] <- list(
+        tipo = formulas_list[[i]]$tipo,
+        instrumento = formulas_list[[i]]$instrumento,
+        variable_interes = formulas_list[[i]]$variable_interes,
+        formula = formulas_list[[i]]$formula,
+        error = e$message
+      )
+    })
+  }
+
+  return(resultados)
+}
+
+# ============================================
+# FUNCIÓN PARA EXTRAER RESULTADOS DETALLADOS (+ IC 95%)
+# ============================================
+
+extraer_resultados_completos <- function(resultados_modelos, verbose = TRUE) {
+  scalar_chr <- function(x) {
+    if (is.null(x) || length(x) == 0) return(NA_character_)
+    as.character(x[[1]])
+  }
+  scalar_num <- function(x) {
+    if (is.null(x) || length(x) == 0) return(NA_real_)
+    as.numeric(x[[1]])
+  }
+
+  filas <- vector("list", length = 0)
+  k <- 1
+
+  for (i in seq_along(resultados_modelos)) {
+    res <- resultados_modelos[[i]]
+
+    if (is.null(res) || length(res) == 0) {
+      if (verbose) message("Modelo ", i, ": elemento NULL/vacío -> se omite")
+      next
+    }
+    if ("error" %in% names(res)) next
+    if (is.null(res$summary)) {
+      if (verbose) message("Modelo ", i, ": sin summary -> se omite")
+      next
+    }
+
+    summ <- res$summary
+
+    # --- IC 95%: df residual y t crítico (por modelo) ---
+    df_resid <- tryCatch(df.residual(res$modelo), error = function(e) NA_real_)
+    tcrit <- if (!is.na(df_resid)) qt(0.975, df = df_resid) else NA_real_
+
+    coefs <- tryCatch(coef(summ), error = function(e) NULL)
+    if (is.null(coefs)) {
+      if (verbose) message("Modelo ", i, ": no se pudieron extraer coeficientes -> se omite")
+      next
+    }
+
+    tipo        <- scalar_chr(res$tipo)
+    instrumento <- scalar_chr(res$instrumento)
+    formula_txt <- scalar_chr(res$formula)
+    variable_interes <- scalar_chr(res$variable_interes)
+
+    if (is.na(variable_interes) || variable_interes == "") {
+      if (!is.na(tipo) && grepl("^multivariado", tipo)) {
+        variable_interes <- "multiple"
+      } else {
+        variable_interes <- NA_character_
+      }
+    }
+
+    r_squared     <- scalar_num(summ$r.squared)
+    r_squared_adj <- scalar_num(summ$adj.r.squared)
+
+    f_statistic <- if (!is.null(summ$fstatistic) && length(summ$fstatistic) >= 1) {
+      unname(summ$fstatistic[1])
+    } else NA_real_
+
+    p_value_modelo <- if (!is.null(summ$fstatistic) && length(summ$fstatistic) >= 3) {
+      pf(unname(summ$fstatistic[1]),
+         unname(summ$fstatistic[2]),
+         unname(summ$fstatistic[3]),
+         lower.tail = FALSE)
+    } else NA_real_
+
+    if (identical(variable_interes, "multiple")) {
+      coefs_sin_intercept <- coefs[rownames(coefs) != "(Intercept)", , drop = FALSE]
+      if (nrow(coefs_sin_intercept) == 0) next
+
+      for (var_name in rownames(coefs_sin_intercept)) {
+        beta_v <- coefs_sin_intercept[var_name, "Estimate"]
+        se_v   <- coefs_sin_intercept[var_name, "Std. Error"]
+
+        ci_low_v  <- if (!is.na(tcrit)) beta_v - tcrit * se_v else NA_real_
+        ci_high_v <- if (!is.na(tcrit)) beta_v + tcrit * se_v else NA_real_
+
+        filas[[k]] <- data.frame(
+          modelo_num = i,
+          tipo = tipo,
+          instrumento = instrumento,
+          variable = var_name,
+          formula = formula_txt,
+          beta = beta_v,
+          se = se_v,
+          ci_low = ci_low_v,
+          ci_high = ci_high_v,
+          t_value = coefs_sin_intercept[var_name, "t value"],
+          p_value_var = coefs_sin_intercept[var_name, "Pr(>|t|)"],
+          r_squared = r_squared,
+          r_squared_adj = r_squared_adj,
+          f_statistic = f_statistic,
+          p_value_modelo = p_value_modelo,
+          stringsAsFactors = FALSE
+        )
+        k <- k + 1
+      }
+
+    } else {
+      beta <- se <- t_value <- p_value_var <- NA_real_
+
+      if (!is.na(variable_interes)) {
+        if (variable_interes %in% rownames(coefs)) {
+          beta <- coefs[variable_interes, "Estimate"]
+          se <- coefs[variable_interes, "Std. Error"]
+          t_value <- coefs[variable_interes, "t value"]
+          p_value_var <- coefs[variable_interes, "Pr(>|t|)"]
+        } else {
+          matching_rows <- grep(paste0("^", variable_interes), rownames(coefs))
+          if (length(matching_rows) > 0) {
+            var_row <- rownames(coefs)[matching_rows[1]]
+            beta <- coefs[var_row, "Estimate"]
+            se <- coefs[var_row, "Std. Error"]
+            t_value <- coefs[var_row, "t value"]
+            p_value_var <- coefs[var_row, "Pr(>|t|)"]
+          }
+        }
+      }
+
+      ci_low  <- if (!is.na(tcrit) && !is.na(beta) && !is.na(se)) beta - tcrit * se else NA_real_
+      ci_high <- if (!is.na(tcrit) && !is.na(beta) && !is.na(se)) beta + tcrit * se else NA_real_
+
+      ok <- tryCatch({
+        filas[[k]] <- data.frame(
+          modelo_num = i,
+          tipo = tipo,
+          instrumento = instrumento,
+          variable = variable_interes,
+          formula = formula_txt,
+          beta = beta,
+          se = se,
+          ci_low = ci_low,
+          ci_high = ci_high,
+          t_value = t_value,
+          p_value_var = p_value_var,
+          r_squared = r_squared,
+          r_squared_adj = r_squared_adj,
+          f_statistic = f_statistic,
+          p_value_modelo = p_value_modelo,
+          stringsAsFactors = FALSE
+        )
+        TRUE
+      }, error = function(e) {
+        message("Fallo al construir fila en modelo ", i, " | formula=", formula_txt, " | ", e$message)
+        FALSE
+      })
+
+      if (ok) k <- k + 1
+    }
+  }
+
+  if (length(filas) == 0) return(data.frame())
+  do.call(rbind, filas)
+}
+
+# ============================================
+# FUNCIÓN PARA EXPORTAR RESULTADOS A EXCEL/CSV
+# ============================================
+
+exportar_resultados <- function(df_resultados, nombre_archivo = "resultados_modelos") {
+  df_export <- df_resultados
+  columnas_numericas <- c("beta", "se", "ci_low", "ci_high", "t_value", "p_value_var","r_squared", "r_squared_adj", "f_statistic", "p_value_modelo")
+
+  for (col in columnas_numericas) {
+    if (col %in% names(df_export)) {
+      df_export[[col]] <- round(df_export[[col]], 12)
+    }
+  }
+
+  
+  # Exportar a CSV
+  write.csv(df_export,
+            paste0(nombre_archivo, ".csv"),
+            row.names = FALSE)
+
+  cat("\nResultados exportados a:", paste0(nombre_archivo, ".csv"), "\n")
+
+  # Exportar a Excel si openxlsx está instalado
+  if (requireNamespace("openxlsx", quietly = TRUE)) {
+    openxlsx::write.xlsx(df_export,
+                         paste0(nombre_archivo, ".xlsx"))
+    cat("Resultados exportados a:", paste0(nombre_archivo, ".xlsx"), "\n")
+  }
+
+  return(df_export)
+}
+
+# ============================================
+# USO DEL CÓDIGO
+# ============================================
+
+cat("\n\n=== INSTRUCCIONES DE USO ===\n")
+cat("
+# 1. Ajustar todos los modelos:
+resultados_modelos <- ajustar_modelos(formulas_list, data)
+
+# 2. Extraer resultados completos:
+tabla_resultados <- extraer_resultados_completos(resultados_modelos)
+
+# 3. Ver la tabla:
+View(tabla_resultados)
+
+# 4. Exportar resultados:
+exportar_resultados(tabla_resultados, 'mis_resultados_modelos')
+
+# 5. Filtrar por tipo de modelo:
+tabla_univariados <- tabla_resultados[tabla_resultados$tipo == 'univariado', ]
+tabla_con_pcs <- tabla_resultados[tabla_resultados$tipo == 'con_pcs', ]
+tabla_multivariados <- tabla_resultados[tabla_resultados$tipo %in%
+                                        c('multivariado_fumador', 'multivariado_fumador2'), ]
+
+# 6. Ver modelos de un instrumento específico:
+tabla_SCORE_z <- tabla_resultados[tabla_resultados$instrumento == 'SCORE_z', ]
+")
+
+# ============================================
+# RESUMEN
+# ============================================
+
+cat("\n\n=== RESUMEN ===\n")
+cat("Total de modelos generados:", length(formulas_list), "\n")
+cat("- Univariados:", sum(sapply(formulas_list, function(x) x$tipo == "univariado")), "\n")
+cat("- Con PCs:", sum(sapply(formulas_list, function(x) x$tipo == "con_pcs")), "\n")
+cat("- Multivariados (fumador):", sum(sapply(formulas_list, function(x) x$tipo == "multivariado_fumador")), "\n")
+cat("- Multivariados (fumador2):", sum(sapply(formulas_list, function(x) x$tipo == "multivariado_fumador2")), "\n")
+cat("\nColumnas en los resultados:\n")
+cat("- modelo_num: Número del modelo\n")
+cat("- tipo: Tipo de modelo (univariado, con_pcs, multivariado)\n")
+cat("- instrumento: Variable dependiente (SCORE_z o PRS_group_num)\n")
+cat("- variable: Variable de interés (covariable)\n")
+cat("- beta: Coeficiente beta estimado\n")
+cat("- se: Error estándar del coeficiente\n")
+cat("- ci_low / ci_high: IC 95% de beta\n")
+cat("- t_value: Valor t del test\n")
+cat("- p_value_var: P-valor de la variable específica\n")
+cat("- r_squared: R² del modelo\n")
+cat("- r_squared_adj: R² ajustado del modelo\n")
+cat("- f_statistic: Estadístico F del modelo\n")
+cat("- p_value_modelo: P-valor del modelo completo (test F)\n")
+
+# Ejecutar
+resultados_modelos <- ajustar_modelos(formulas_list, data)
+tabla_resultados <- extraer_resultados_completos(resultados_modelos)
+
+# Ver resultados
+View(tabla_resultados)
+
+# Exportar resultados
+exportar_resultados(tabla_resultados, file.path(ruta_resultados, "Pleiotropy_fumador2"))
+
+library(dplyr)
+
+tabla_resultados_univ <- tabla_resultados %>%
+  filter(tipo == "univariado") %>%
+  mutate(
+    # por si p_value_var está como "0,013" en vez de 0.013
+    p_value_var_num = as.numeric(gsub(",", ".", as.character(p_value_var))),
+    
+    p_bonf = p.adjust(p_value_var_num, method = "bonferroni"),
+    p_fdr  = p.adjust(p_value_var_num, method = "BH")
+  ) %>%
+  # mini-tabla “limpia” para ver resultados
+  select(modelo_num, instrumento, variable, formula, p_value_var = p_value_var_num, p_bonf, p_fdr) %>%
+  arrange(p_value_var)
+
+tabla_resultados_univ
+
+write.xlsx(
+  tabla_resultados_univ,
+  file = file.path(ruta_resultados, "Modelos univariados corregidos.xlsx")
+)
+
+# =========================================================
+# 4.2.2 Fully adjusted models
+# =========================================================
+
+
+# -------------------------
+# 1) Function: extract R, F and p from the model
+# -------------------------
+extraer_R_F_p <- function(modelo, formula_txt = NULL) {
+  s  <- summary(modelo)
+  r2 <- s$r.squared
+  R  <- sqrt(r2)
+
+  Fv  <- unname(s$fstatistic[1])
+  df1 <- unname(s$fstatistic[2])
+  df2 <- unname(s$fstatistic[3])
+  p_modelo <- pf(Fv, df1, df2, lower.tail = FALSE)
+
+  data.frame(
+    formula = if (is.null(formula_txt)) paste(deparse(formula(modelo)), collapse = " ") else formula_txt,
+    n = nobs(modelo),
+    R = R,
+    r_squared = r2,
+    F = Fv,
+    df1 = df1,
+    df2 = df2,
+    p_value_modelo = p_modelo,
+    stringsAsFactors = FALSE
+  )
+}
+
+# -------------------------
+# 2) Function: build formulas for instruments
+# -------------------------
+build_forms <- function(instruments, base_covars, pcs = NULL) {
+  rhs <- paste(c(base_covars, pcs), collapse = " + ")
+  setNames(
+    lapply(instruments, function(y) as.formula(paste(y, "~", rhs))),
+    instruments
+  )
+}
+
+# -------------------------
+# 3) Funciton: run models 
+# -------------------------
+run_models <- function(data, forms, label_subset = NA_character_) {
+  do.call(rbind, lapply(names(forms), function(inst) {
+    m <- lm(forms[[inst]], data = data)
+    out <- extraer_R_F_p(m, formula_txt = paste(deparse(forms[[inst]]), collapse = " "))
+    cbind(instrumento = inst, subset = label_subset, out)
+  }))
+}
+
+# =========================================================
+# A) Fully adjusted models (smoking status + PCs)
+# =========================================================
+covars_full <- c("sexo", "age", "ano_nac", "diabetes", "hipercol", "ses", "fumador", "IMC")
+forms_full  <- build_forms(instruments = c("SCORE_z", "PRS_group_num"),
+                           base_covars = covars_full,
+                           pcs = pcs)
+
+res_completos <- run_models(dat2, forms_full, label_subset = "all")
+
+# =========================================================
+# B) SUBSET fumador==1 (sin fumador, con PCs)
+# =========================================================
+dat2_fum1 <- dat2 %>%
+  filter(as.character(fumador) == "1") %>%
+  droplevels()
+
+covars_fum1 <- c("sexo", "age", "ano_nac", "diabetes", "hipercol", "ses", "IMC")
+forms_fum1  <- build_forms(instruments = c("SCORE_z", "PRS_group_num"), base_covars = covars_fum1, pcs = pcs)
+
+res_completos_fum1 <- run_models(dat2_fum1, forms_fum1, label_subset = "fumador==1")
+
+# -------------------------
+# 4)  p-values editing 
+# -------------------------
+
+res_completos$p_value_modelo <- format.pval(res_completos$p_value_modelo, digits = 3, eps = 1e-300)
+
+res_completos_fum1$p_value_modelo <- format.pval(res_completos_fum1$p_value_modelo, digits = 3, eps = 1e-300)
+
+# -------------------------
+# 5) Export 
+# -------------------------
+
+write_xlsx(list( "completos_all"= res_completos,
+    "completos_fumador1" = res_completos_fum1),
+  path = file.path(ruta_resultados, "Pleiotropy_modelos_completos.xlsx")
+)
+
+```
+
+
+
+##4.3 Beta attenuation
+
+```{r}
+
+# Participant-level PA outcomes. #local - Javi
+# Returning NA (rather than NaN) when every repeated measurement is missing
+# makes complete-case selection explicit in all downstream models.
+mean_or_na <- function(x) {
+  if (all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)
+}
+
+dat_subj <- dat_long %>%
+  group_by(codigo_unique) %>%
+  summarise(
+    sexo = first(sexo),
+    IMC = first(IMC),
+    cum_pas = mean_or_na(PAS),
+    cum_pad = mean_or_na(PAD),
+    PRS_group = first(PRS_group),
+    SCORE = first(SCORE),
+    SCORE_z = first(SCORE_z),
+    mvltpa = first(mvltpa),
+    crf_regicor = first(crf_regicor),
+    PC1 = first(PC1), PC2 = first(PC2), PC3 = first(PC3),
+    PC4 = first(PC4), PC5 = first(PC5), PC6 = first(PC6),
+    PC7 = first(PC7), PC8 = first(PC8), PC9 = first(PC9),
+    PC10 = first(PC10),
+    .groups = "drop"
+  )
+
+outcome_specs <- tibble::tribble(
+  ~outcome,  ~outcome_label,
+  "cum_pas", "PAS",
+  "cum_pad", "PAD"
+)
+
+instruments_attenuation <- c("SCORE_z", "PRS_group")
+exposures_attenuation <- c("mvltpa", "crf_regicor")
+pcs <- paste0("PC", 1:10)
+
+run_attenuation_model <- function(outcome, outcome_label, instrument,
+                                  exposure, pcs_adjusted = FALSE, data) {
+  # IMC se mantiene en ambos modelos para comparar la misma especificacion.
+  rhs_base <- c(instrument)
+  if (pcs_adjusted) rhs_base <- c(rhs_base, pcs)
+
+  # The base and exposure-adjusted models must use exactly the same subjects.
+  required_vars <- unique(c(outcome, rhs_base, exposure))
+  pair_data <- data %>%
+    drop_na(all_of(required_vars))
+
+  formula_base <- reformulate(rhs_base, response = outcome)
+  formula_adjusted <- reformulate(c(rhs_base, exposure), response = outcome)
+
+  model_base <- lm(formula_base, data = pair_data)
+  model_adjusted <- lm(formula_adjusted, data = pair_data)
+
+  extract_effect <- function(model, model_type, formula_obj) {
+    broom::tidy(model, conf.int = TRUE, conf.level = 0.95) %>%
+      # Includes SCORE_z or all PRS_group factor coefficients, as appropriate.
+      filter(
+        term == .env$instrument |
+          startsWith(term, .env$instrument)
+      ) %>%
+      transmute(
+        outcome = .env$outcome_label,
+        outcome_variable = .env$outcome,
+        instrument = .env$instrument,
+        instrument_term = term,
+        exposure = .env$exposure,
+        pcs_adjusted = .env$pcs_adjusted,
+        model_type = .env$model_type,
+        n = nrow(pair_data),
+        formula = paste(deparse(formula_obj), collapse = " "),
+        beta = estimate,
+        se = std.error,
+        ci_low = conf.low,
+        ci_high = conf.high,
+        ci95 = paste0(
+          "[", round(conf.low, 4), ", ", round(conf.high, 4), "]"
+        ),
+        p_value = p.value
+      )
+  }
+
+  bind_rows(
+    extract_effect(model_base, "Base", formula_base),
+    extract_effect(model_adjusted, "Adjusted", formula_adjusted)
+  )
+}
+
+# Both PAS and PAD, with and without adjustment for genetic PCs. #local - Javi
+attenuation_results <- tidyr::crossing(
+  outcome_specs,
+  instrument = instruments_attenuation,
+  exposure = exposures_attenuation,
+  pcs_adjusted = c(FALSE, TRUE)
+) %>%
+  mutate(
+    result = pmap(
+      list(outcome, outcome_label, instrument, exposure, pcs_adjusted),
+      ~ run_attenuation_model(..1, ..2, ..3, ..4, ..5, data = dat_subj)
+    )
+  ) %>%
+  select(result) %>%
+  unnest(cols = result) %>%
+  arrange(outcome, instrument, pcs_adjusted, exposure, instrument_term, model_type)
+
+# Difference-in-coefficients summary. The sign is retained in the calculation;
+# a sign reversal is reported separately rather than called attenuation.
+attenuation_summary <- attenuation_results %>%
+  select(
+    outcome, outcome_variable, instrument, instrument_term,
+    exposure, pcs_adjusted, n, model_type, beta
+  ) %>%
+  pivot_wider(
+    names_from = model_type,
+    values_from = beta,
+    names_prefix = "beta_"
+  ) %>%
+  mutate(
+    beta_difference = beta_Base - beta_Adjusted,
+    direction_change = sign(beta_Base) != sign(beta_Adjusted),
+    relative_change = if_else(
+      beta_Base == 0,
+      NA_real_,
+      beta_difference / beta_Base
+    ),
+    relative_change_percent = 100 * relative_change,
+    interpretation = case_when(
+      beta_Base == 0 ~ "Not estimable: base beta is zero",
+      direction_change ~ "Sign reversal: inconsistent attenuation or suppression",
+      relative_change > 0 ~ "Attenuation",
+      relative_change < 0 ~ "Increase in coefficient magnitude",
+      TRUE ~ "No change"
+    )
+  ) %>%
+  arrange(outcome, instrument, pcs_adjusted, exposure, instrument_term)
+
+write_xlsx(
+  list(
+    "Summary PAS" = attenuation_summary %>% filter(outcome == "PAS"),
+    "Models PAS" = attenuation_results %>% filter(outcome == "PAS"),
+    "Summary PAD" = attenuation_summary %>% filter(outcome == "PAD"),
+    "Models PAD" = attenuation_results %>% filter(outcome == "PAD"),
+    "All summaries" = attenuation_summary
+  ),
+  path = file.path(ruta_resultados, "Attenuation_zscore_crf_mvltpa.xlsx")
+)
+
+
+# Sex-stratified attenuation (1 = Men, 2 = Women). #local - Javi
+sex_specs <- tibble::tribble(
+  ~sex_code, ~sex,
+  "1",       "Men",
+  "2",       "Women"
+)
+
+run_attenuation_sex <- function(sex_code, sex, outcome, outcome_label,
+                                exposure, pcs_adjusted, data) {
+  sex_data <- data %>%
+    filter(as.character(sexo) == sex_code)
+
+  model_rows <- run_attenuation_model(
+    outcome = outcome,
+    outcome_label = outcome_label,
+    instrument = "SCORE_z",
+    exposure = exposure,
+    pcs_adjusted = pcs_adjusted,
+    data = sex_data
+  ) %>%
+    mutate(
+      sex_code = sex_code,
+      sex = sex,
+      .before = 1
+    )
+
+  beta_base <- model_rows$beta[model_rows$model_type == "Base"]
+  beta_adjusted <- model_rows$beta[model_rows$model_type == "Adjusted"]
+  valid_betas <-
+    length(beta_base) == 1 &&
+    length(beta_adjusted) == 1 &&
+    is.finite(beta_base) &&
+    is.finite(beta_adjusted)
+  direction_change <- if (valid_betas) {
+    sign(beta_base) != sign(beta_adjusted)
+  } else {
+    NA
+  }
+  relative_change <- if (valid_betas && beta_base != 0) {
+    (abs(beta_base) - abs(beta_adjusted)) / abs(beta_base)
+  } else {
+    NA_real_
+  }
+  signed_relative_change <- if (valid_betas && beta_base != 0) {
+    (beta_base - beta_adjusted) / beta_base
+  } else {
+    NA_real_
+  }
+
+  summary_row <- model_rows %>%
+    slice(1) %>%
+    transmute(
+      sex_code,
+      sex,
+      outcome,
+      exposure,
+      pcs_adjusted,
+      n,
+      beta_base = beta_base,
+      beta_adjusted = beta_adjusted,
+      beta_difference = beta_base - beta_adjusted,
+      direction_change = direction_change,
+      relative_magnitude_change = relative_change,
+      relative_change = signed_relative_change,
+      relative_change_percent = 100 * signed_relative_change,
+      attenuation = if_else(direction_change, NA_real_, signed_relative_change),
+      interpretation = case_when(
+        is.na(direction_change) ~ "Not estimable",
+        direction_change ~ "Not interpretable as attenuation: beta changes sign",
+        signed_relative_change > 0 ~ "Attenuation",
+        signed_relative_change < 0 ~ "Increase in coefficient magnitude",
+        TRUE ~ "No change"
+      )
+    )
+
+  list(models = model_rows, summary = summary_row)
+}
+
+attenuation_sex_runs <- tidyr::crossing(
+  sex_specs,
+  outcome_specs,
+  exposure = exposures_attenuation,
+  pcs_adjusted = c(FALSE, TRUE)
+) %>%
+  mutate(
+    result = pmap(
+      list(
+        sex_code, sex, outcome, outcome_label, exposure, pcs_adjusted
+      ),
+      ~ run_attenuation_sex(..1, ..2, ..3, ..4, ..5, ..6, data = dat_subj)
+    )
+  )
+
+attenuation_sex_models <- bind_rows(map(attenuation_sex_runs$result, "models")) %>%
+  arrange(outcome, sex_code, pcs_adjusted, exposure, model_type)
+
+attenuation_sex_summary <- bind_rows(map(attenuation_sex_runs$result, "summary")) %>%
+  arrange(outcome, sex_code, pcs_adjusted, exposure)
+
+write_xlsx(
+  list(
+    "Summary PAS" = attenuation_sex_summary %>% filter(outcome == "PAS"),
+    "Models PAS" = attenuation_sex_models %>% filter(outcome == "PAS"),
+    "Summary PAD" = attenuation_sex_summary %>% filter(outcome == "PAD"),
+    "Models PAD" = attenuation_sex_models %>% filter(outcome == "PAD")
+  ),
+  path = file.path(ruta_resultados, "Attenuation_sex_zscore.xlsx")
+)
+
+```
+
+
+##4.4 Steiger directionality
+
+```{r}
+
+# A separate complete-case sample is selected for each outcome, but within each
+# outcome the SCORE_z -> CRF and SCORE_z -> PA models use exactly the same subjects.
+# This makes their partial R2 values directly comparable. #local - Javi
+partial_R2 <- function(full_model, reduced_model) {
+  1 - sum(resid(full_model)^2) / sum(resid(reduced_model)^2)
+}
+
+run_steiger_outcome <- function(outcome, outcome_label, data) {
+  steiger_data <- data %>%
+    drop_na(all_of(c(outcome, "crf_regicor", "SCORE_z", pcs)))
+
+  model_crf_full <- lm(
+    reformulate(c("SCORE_z", pcs), response = "crf_regicor"),
+    data = steiger_data
+  )
+  model_crf_reduced <- lm(
+    reformulate(c(pcs), response = "crf_regicor"),
+    data = steiger_data
+  )
+  model_outcome_full <- lm(
+    reformulate(c("SCORE_z", pcs), response = outcome),
+    data = steiger_data
+  )
+  model_outcome_reduced <- lm(
+    reformulate(c(pcs), response = outcome),
+    data = steiger_data
+  )
+
+  r2_score_crf <- partial_R2(model_crf_full, model_crf_reduced)
+  r2_score_outcome <- partial_R2(model_outcome_full, model_outcome_reduced)
+
+  directionality <- case_when(
+    !is.finite(r2_score_crf) | !is.finite(r2_score_outcome) ~
+      "Inconclusive: one or both partial R2 values are not finite",
+    r2_score_crf > r2_score_outcome ~
+      paste0("Consistent with the expected causal direction CRF -> ", outcome_label),
+    r2_score_crf < r2_score_outcome ~
+      paste0("Does not satisfy the Steiger directionality expectation for CRF -> ", outcome_label),
+    TRUE ~
+      "Inconclusive: equal partial R2 values"
+  )
+
+  cat("\nSteiger directionality -", outcome_label, "\n")
+  cat(
+    "Partial R2 (SCORE_z -> CRF | PCs):",
+    formatC(r2_score_crf, format = "e", digits = 2), "\n"
+  )
+  cat(
+    paste0("Partial R2 (SCORE_z -> ", outcome_label, " | PCs):"),
+    formatC(r2_score_outcome, format = "e", digits = 2), "\n"
+  )
+  cat("Interpretation:", directionality, "\n")
+
+  tibble(
+    outcome = outcome_label,
+    instrument = "SCORE_z",
+    exposure = "CRF",
+    n = nrow(steiger_data),
+    comparison = c(
+      "SCORE_z -> CRF | PCs",
+      paste0("SCORE_z -> ", outcome_label, " | PCs")
+    ),
+    partial_R2 = c(r2_score_crf, r2_score_outcome),
+    directionality = directionality
+  )
+}
+
+steiger_results <- map2_dfr(
+  outcome_specs$outcome,
+  outcome_specs$outcome_label,
+  ~ run_steiger_outcome(.x, .y, data = dat_subj)
+)
+
+write_xlsx(
+  list(
+    "Steiger PAS" = steiger_results %>% filter(outcome == "PAS"),
+    "Steiger PAD" = steiger_results %>% filter(outcome == "PAD"),
+    "All outcomes" = steiger_results
+  ),
+  path = file.path(
+    ruta_resultados,
+    "Steiger_directionality_PAS_PAD_zscore.xlsx"
+  )
+)
+
+```
+
+##4.5  Comprobación modelos univariados
+
+```{r}
+
+
+vars <- c("sexo", "age", "ano_nac", "diabetes", "hipercol", "ses", "fumador2", "IMC")  
+
+# Modelos univariados
+mods_uni <- lapply(vars, \(v) lm(reformulate(v, response = "SCORE_z"), data = dat2))
+names(mods_uni) <- vars
+
+# Tabla de resultados (solo el/los coeficientes de la covariable; sin intercept)
+mr_results <- do.call(rbind, lapply(names(mods_uni), function(v) {
+  s  <- summary(mods_uni[[v]])
+  cf <- coef(s)
+
+  out <- data.frame(
+    variable = v,
+    term     = rownames(cf),
+    beta     = cf[, "Estimate"],
+    se       = cf[, "Std. Error"],
+    p        = cf[, "Pr(>|t|)"],
+    n        = nobs(mods_uni[[v]]),
+    r2       = s$r.squared,
+    row.names = NULL
+  )
+
+  out[out$term != "(Intercept)", , drop = FALSE]
+}))
+
+# Exportar
+write_xlsx(
+  mr_results,
+  path = file.path(ruta_resultados, "Check_univar_pleiotropy.xlsx")
+)
+```
+
